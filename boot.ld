@@ -1,0 +1,23 @@
+ENTRY(_start)
+
+SECTIONS {
+    . = 0x7C00;
+    .boot : { KEEP(*(.boot)) }
+
+    . = 0x10000;
+    .text   : { KEEP(*(.text.entry)) KEEP(*(.text)) }
+    .rodata : { *(.rodata .rodata.*) }
+    .data   : { *(.data .data.*) *(.got .got.*) }
+
+    # fim do conteudo carregavel = fim da imagem binaria (o .bss nao vai no arquivo)
+    __image_end = .;
+    __image_sectors = (__image_end - 0x7C00 + 511) / 512;
+
+    . = ALIGN(16);
+    __bss_start = .;
+    .bss : { *(.bss .bss.*) *(COMMON) }
+    . = ALIGN(16);
+    __bss_end = .;
+
+    /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment) }
+}

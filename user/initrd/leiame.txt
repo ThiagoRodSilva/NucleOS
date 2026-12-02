@@ -1,0 +1,8 @@
+initrd (ramfs inicial) do kernel OS.
+
+Este arquivo veio do disco: o setor de boot guarda no cabecalho da imagem
+em qual LBA o initrd comeca e quantos setores ele tem. O kernel le esses
+setores por ATA, interpreta o tar e monta cada arquivo em /initrd/.
+
+Somente leitura: nada aqui pode ser alterado (e da proxima vez que a maquina
+ligar, o initrd volta a ser este mesmo arquivo do disco).

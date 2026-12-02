@@ -1,0 +1,2 @@
+Um kernel pequeno, um disco, um tar:
+o sistema de arquivos nasce no setor 1.
