@@ -1,0 +1,14 @@
+[build]
+target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "relocation-model=static",
+    "-C", "link-arg=-no-pie",
+    "-C", "link-arg=-Tboot.ld",
+    "-C", "link-arg=--oformat=binary",
+]
+# cargo test -> runner dentro do QEMU (tools/qemu-test.ps1)
+# cargo run  -> mesmo runner; sem o marcador da suite ele boota o binario
+#               direto, como o antigo "qemu-system-x86_64 -hda <bin>"
+runner = "powershell -NoProfile -ExecutionPolicy Bypass tools/qemu-test.ps1"

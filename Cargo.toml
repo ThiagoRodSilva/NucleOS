@@ -1,0 +1,21 @@
+[package]
+name = "os"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+spin = "0.12"
+linked_list_allocator = "0.10"
+
+# o harness padrao do Rust nao existe para alvo bare-metal (no_std): a suite
+# roda dentro do kernel (src/tests.rs) sob o cfg `test` e eh servida pelo
+# runner do cargo (tools/qemu-test.ps1) — ver .cargo/config.toml
+[[bin]]
+name = "os"
+harness = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
