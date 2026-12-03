@@ -95,7 +95,10 @@ $sectorsPerFat = [int][Math]::Ceiling(($clusters + 2) * 2 / 512.0)
 
 $firstDataSector = 1 + 2 * $sectorsPerFat + $rootSectors
 $volSectors      = $firstDataSector + $dataSectors         # setores DENTRO da particao
-$totalSectors    = $PART_START_LBA + $volSectors
+$lastPartLba     = $PART_START_LBA + $volSectors - 1        # ultimo LBA da ESP
+# 33 setores no fim para o GPT de backup (32 entradas + cabecalho): sem eles
+# firmware mais rígido rejeita o disco inteiro por GPT incompleto
+$totalSectors    = $lastPartLba + 1 + 33
 if ($totalSectors -gt 65535 * 512) { throw "imagem acima de 32 MiB: use FAT32" }
 
 $img = New-Object byte[] ($totalSectors * $BYTES_PER_SECTOR)
@@ -112,7 +115,7 @@ $esp = [byte[]](0x28,0x73,0x2A,0xC1, 0x1F,0xF8, 0xD2,0x11, 0xBA,0x4B,0x00,0xA0,0
 [Array]::Copy($esp, 0, $entries, $e, 16)
 [Array]::Copy($diskGuid, 0, $entries, $e + 16, 16)
 PutU64 $entries ($e + 32) $PART_START_LBA
-PutU64 $entries ($e + 40) ($totalSectors - 2)
+PutU64 $entries ($e + 40) $lastPartLba
 PutU64 $entries ($e + 48) 0
 $name = [System.Text.Encoding]::Unicode.GetBytes("EFI System Partition")
 [Array]::Copy($name, 0, $entries, $e + 56, $name.Length)
@@ -128,13 +131,26 @@ PutU32 $gpt 16 0                 # CRC (preenchido depois)
 PutU64 $gpt 24 1                 # LBA atual (este cabecalho)
 PutU64 $gpt 32 ($totalSectors - 1)   # LBA do backup
 PutU64 $gpt 40 $PART_START_LBA   # primeiro LBA utilizavel
-PutU64 $gpt 48 ($totalSectors - 2)   # ultimo LBA utilizavel
+PutU64 $gpt 48 $lastPartLba      # ultimo LBA utilizavel
 [Array]::Copy($diskGuid, 0, $gpt, 56, 16)
 PutU64 $gpt 72 2                 # inicio das entradas
 PutU32 $gpt 80 128               # numero de entradas
 PutU32 $gpt 84 128               # tamanho da entrada
 PutU32 $gpt 88 (Crc32 $entries)  # CRC das entradas de particao
 PutU32 $gpt 16 (Crc32 $gpt[0..91])  # CRC do cabecalho (campo 16 ainda zerado)
+
+# ================= backup do GPT (nos ultimos 33 setores) =================
+# cabecalho espelhado, com myLBA/alternateLBA trocados; entradas identicas
+$backupEntriesLba = $lastPartLba + 1
+[Array]::Copy($entries, 0, $img, $backupEntriesLba * 512, $entries.Length)
+
+$backup = $gpt.Clone()
+PutU64 $backup 24 ($totalSectors - 1)      # myLBA: este cabecalho esta no fim
+PutU64 $backup 32 1                        # alternateLBA: o primario
+PutU64 $backup 72 $backupEntriesLba        # onde estao as entradas do backup
+PutU32 $backup 16 0
+PutU32 $backup 16 (Crc32 $backup[0..91])
+[Array]::Copy($backup, 0, $img, ($totalSectors - 1) * 512, 512)
 
 # MBR protetivo (LBA 0): uma particao do tipo 0xEE cobrindo o disco
 $mbr = New-Object byte[] 512
