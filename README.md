@@ -1,4 +1,4 @@
-# OS
+# NucleOS
 
 Kernel x86_64 bare-metal (`no_std`, `no_main`): setor de boot proprio, long
 mode, GDT/IDT, PIC + PIT, teclado e serial, memória (PMM + paginação + heap),
