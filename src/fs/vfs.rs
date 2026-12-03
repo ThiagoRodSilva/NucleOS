@@ -1,9 +1,8 @@
 //! Sistema de arquivos virtual.
 //!
 //! Uma tabela plana de caminho -> arquivo; ramfs e tarfs montam na mesma
-//! arvore, e os descritores abertos guardam um cursor de leitura/escrita.
-//! Sistema de arquivos so cresce (escritas estendem o arquivo), entao o
-//! tamanho do heap e o limite real.
+//! arvore, e os descritores abertos guardam um cursor de leitura.
+//! shortcut: somente leitura — nenhum sistema de arquivos gravavel ainda.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,8 +11,6 @@ use spin::Mutex;
 pub struct File {
     pub path: String,
     pub data: Vec<u8>,
-    /// tarfs (initrd) vem do disco: somente leitura
-    pub writable: bool,
 }
 
 /// Descritor aberto: indice na tabela + cursor.
@@ -49,15 +46,9 @@ pub fn read_all(path: &str) -> Option<Vec<u8>> {
     Some(files[index].data.clone())
 }
 
-/// bit 0 das flags = escrita; arquivos de initrd nao aceitam
-pub const FLAG_WRITE: u64 = 1;
-
 /// Abre um caminho e devolve o descritor.
-pub fn open(path: &str, flags: u64) -> Option<u32> {
+pub fn open(path: &str) -> Option<u32> {
     let index = lookup(path)?;
-    if flags & FLAG_WRITE != 0 && !FILES.lock()[index].writable {
-        return None;
-    }
     let mut handles = HANDLES.lock();
     let fd = match handles.iter().position(|h| h.is_none()) {
         Some(i) => i,
@@ -82,23 +73,6 @@ pub fn read(fd: u32, buf: &mut [u8]) -> Option<usize> {
     Some(n)
 }
 
-/// Escreve no cursor, estendendo o arquivo se necessario.
-pub fn write(fd: u32, buf: &[u8]) -> Option<usize> {
-    let mut files = FILES.lock();
-    let mut handles = HANDLES.lock();
-    let handle = handles.get_mut(fd as usize)?.as_mut()?;
-    let file = files.get_mut(handle.index)?;
-    if !file.writable {
-        return None;
-    }
-    if file.data.len() < handle.offset + buf.len() {
-        file.data.resize(handle.offset + buf.len(), 0);
-    }
-    file.data[handle.offset..handle.offset + buf.len()].copy_from_slice(buf);
-    handle.offset += buf.len();
-    Some(buf.len())
-}
-
 pub fn close(fd: u32) {
     let mut handles = HANDLES.lock();
     if let Some(slot) = handles.get_mut(fd as usize) {
@@ -114,20 +88,17 @@ pub(crate) mod tests {
     /// globais e outros testes montariam arquivos por cima.
     pub(crate) fn roundtrip() {
         // ---- mount / lookup / read_all ----
-        mount(File { path: "/t.txt".into(), data: b"abcdef".to_vec(), writable: true });
-        mount(File { path: "/ro.txt".into(), data: b"soleitura".to_vec(), writable: false });
+        mount(File { path: "/t.txt".into(), data: b"abcdef".to_vec() });
+        mount(File { path: "/ro.txt".into(), data: b"soleitura".to_vec() });
         assert_eq!(read_all("/t.txt").unwrap(), b"abcdef");
         assert_eq!(read_all("/naoexiste"), None);
         assert!(lookup("/t.txt").is_some());
         assert!(lookup("/naoexiste").is_none());
 
-        // ---- somente leitura: abrir para escrita recusa ----
-        let ro = open("/ro.txt", FLAG_WRITE);
-        assert!(ro.is_none(), "arquivo de initrd aceitou abertura para escrita");
-        let ro = open("/ro.txt", 0).expect("abrir para leitura");
+        let ro = open("/ro.txt").expect("abrir para leitura");
 
         // ---- leitura parcial: o cursor anda ----
-        let fd = open("/t.txt", 0).expect("abrir /t.txt");
+        let fd = open("/t.txt").expect("abrir /t.txt");
         let mut buf = [0u8; 3];
         assert_eq!(read(fd, &mut buf), Some(3));
         assert_eq!(&buf, b"abc");
@@ -136,26 +107,20 @@ pub(crate) mod tests {
         assert_eq!(&buf[..3], b"def");
         assert_eq!(read(fd, &mut buf), Some(0), "leitura no fim do arquivo");
 
-        // ---- escrita estende o arquivo, no cursor do descritor ----
-        // cada descritor tem seu cursor: `fd` ja consumiu os 6 bytes, entao
-        // escrever continua no fim (e o arquivo cresce)
-        assert_eq!(write(fd, b"gh"), Some(2));
-        assert_eq!(read_all("/t.txt").unwrap(), b"abcdefgh");
-        assert_eq!(read(fd, &mut buf), Some(0), "cursor no fim apos escrever");
+        // ---- cada descritor tem seu cursor; e o fim depende do tamanho ----
+        let again = open("/t.txt").expect("reabrir /t.txt");
+        assert_eq!(read(again, &mut buf), Some(6), "outro descritor leu o arquivo inteiro");
+        assert_eq!(read(fd, &mut buf), Some(0), "o cursor anterior nao andou");
 
-        // ---- escrita sem permissao / descritor invalido ----
-        let wfd = open("/t.txt", FLAG_WRITE).expect("abrir /t.txt para escrita");
-        assert_eq!(read(wfd, &mut buf), Some(8), "outro descritor nao ve a extensao");
-        assert_eq!(write(ro, b"x"), None, "escreveu em arquivo somente leitura");
+        // ---- descritor invalido: nunca panifica ----
         assert_eq!(read(999, &mut buf), None);
-        assert_eq!(write(999, b"x"), None);
-        close(999); // nao pode panicular
+        close(999);
 
         // ---- close libera a vaga: o proximo open reusa o mesmo descritor ----
-        close(wfd);
-        let again = open("/t.txt", FLAG_WRITE).expect("reabrir /t.txt");
-        assert_eq!(again, wfd, "descritor nao foi reutilizado");
         close(again);
+        let reused = open("/t.txt").expect("reabrir /t.txt");
+        assert_eq!(reused, again, "descritor nao foi reutilizado");
+        close(reused);
         close(fd);
         close(ro);
     }

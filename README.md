@@ -2,8 +2,9 @@
 
 Kernel x86_64 bare-metal (`no_std`, `no_main`): setor de boot proprio, long
 mode, GDT/IDT, PIC + PIT, teclado e serial, memória (PMM + paginação + heap),
-escalonador de tarefas, VFS com ramfs + initrd em tar, driver de usuario em
-ring 3, shell, log persistente no disco e um loader UEFI.
+escalonador de tarefas preemptivo, VFS com ramfs + initrd em tar, programa de
+usuario em ring 3 com syscall (`syscall`/`sysretq`), shell, log em anel na RAM
+e um loader UEFI.
 
 ## Pré-requisitos
 
@@ -42,7 +43,7 @@ powershell -File tools\run-uefi.ps1     # QEMU com firmware UEFI (OVMF)
 ```
 
 Argumentos iguais nos dois: `-Seconds N -Commands "tela,log"`. A saida da serial
-e o log exportado ficam em `build\serial-*.log` e `build\*.log`.
+e a serial cru fica em `build\serial-*.log`.
 
 ## Testar
 
@@ -50,7 +51,7 @@ e o log exportado ficam em `build\serial-*.log` e `build\*.log`.
 cargo test                # ou: powershell -File tools\test.ps1
 ```
 
-A suite (24 testes: unidade + integracao) roda **dentro** do QEMU e sai com
+A suite (23 testes: unidade + integracao) roda **dentro** do QEMU e sai com
 codigo 0 se todas passarem. O `cargo test` usa um runner proprio
 (`tools\qemu-test.ps1`): o harness do Rust nao existe para alvo bare-metal.
 
@@ -65,9 +66,8 @@ As imagens sao cruas: gravam no **disco inteiro**, sem particao.
 
 ## Comandos do shell
 
-`help` lista tudo: `ls`, `cd`, `cat`, `echo`, `ps`, `mem`, `drv`, `pci`,
-`tela`, `uptime`, `ticks`, `sector`, `log [erro|flush]`, `run`, `fault`,
-`clear`.
+`help` lista tudo: `ls`, `cd`, `cat`, `echo`, `ps`, `mem`, `tela`, `uptime`,
+`ticks`, `sector`, `log [erro]`, `run`, `clear`.
 
 ## Onde as coisas ficam
 
@@ -78,7 +78,8 @@ As imagens sao cruas: gravam no **disco inteiro**, sem particao.
 | `tools/build.ps1` | monta `os.img` e `esp.img` |
 | `tools/make-esp.ps1` | volume GPT + FAT com o loader |
 | `tools/run.ps1` / `run-uefi.ps1` | QEMU interativo |
+| `tools/make-image.ps1` | payloads + imagem de disco (usado pelos runners) |
 | `tools/qemu-test.ps1` | runner do `cargo test` |
-| `tools/log-export.ps1` | extrai o log persistido da imagem para texto |
-| `src/log.rs` | anel de log em RAM + persistência no disco |
+| `src/arch/syscall.rs` | porta `syscall`/`sysretq` (MSRs + entrada em asm) |
+| `src/log.rs` | anel de log em RAM (64 linhas, sai pela serial) |
 | `build/` | saida (imagens, logs) — gitignored |

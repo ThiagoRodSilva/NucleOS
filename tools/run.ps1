@@ -7,14 +7,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$root = "C:\Users\Thiago\OS"
+$root = Split-Path $PSScriptRoot -Parent
 
 # 1. usuario (imagem plana) + initrd (tar) + 2. imagem completa
-New-Item -ItemType Directory -Force -Path "$root\build" | Out-Null
-& nasm -f bin "$root\user\hello.asm" -o "$root\build\hello.bin"
-if ($LASTEXITCODE -ne 0) { throw "nasm falhou" }
-& tar --format ustar -cf "$root\build\initrd.tar" -C "$root\user\initrd" .
-& powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\build.ps1" -Initrd "$root\build\initrd.tar" | Out-Null
+& "$root\tools\make-image.ps1"
 if ($LASTEXITCODE -ne 0) { throw "build da imagem falhou" }
 
 # 3. QEMU com a serial no stdin/stdout
@@ -37,14 +33,9 @@ foreach ($cmd in ($Commands.Split(",") | Where-Object { $_ -ne "" })) {
 }
 if ($Seconds -gt 3) { Start-Sleep -Seconds ($Seconds - 3) }
 
-# persiste o log da sessao antes de encerrar (maquina travada: melhor esforco)
-try { $p.StandardInput.WriteLine("log flush"); $p.StandardInput.Flush(); Start-Sleep -Seconds 2 } catch {}
-
 try { if (-not $p.HasExited) { $p.Kill() } } catch {}
 try { $task.Wait(2000) | Out-Null } catch {}
 $serial = [System.Text.Encoding]::ASCII.GetString($out.ToArray())
-# serial cru + log persistido: os dois arquivos para depurar no host
+# serial cru: o arquivo para depurar no host
 [System.IO.File]::WriteAllText("$root\build\serial-run.log", $serial)
-& powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\log-export.ps1" `
-    -Image "$root\build\os.img" -Out "$root\build\run.log"
 $serial

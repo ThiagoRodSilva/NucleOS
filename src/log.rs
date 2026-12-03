@@ -1,13 +1,10 @@
-//! Log do kernel: anel de linhas em RAM, com persistência opcional no disco.
+//! Log do kernel: anel de linhas em RAM.
 //!
 //! Todo texto que o kernel imprime (serial_println!/println!) passa por aqui
 //! antes de chegar no driver: o anel guarda as últimas 64 linhas para leitura
-//! pós-morte (comando `log`) e `flush()` copia o anel para uma regiao fixa do
-//! disco declarada no cabecalho da imagem — depois de um crash, rebootar e rodar
-//! `log` mostra o que aconteceu.
-//!
-//! shortcut: a regiao do disco eh crua (LBAs fixos, sem checksum). Magica
-//! invalida = regiao vazia, nunca quebra o boot.
+//! pós-morte (comando `log`). A cópia do anel vai para a serial, não para o
+//! disco — persistir exigiria o caminho de escrita do ATA e mais um layout
+//! codificado em 3 lugares.
 
 use core::fmt;
 use core::fmt::Write as _;
@@ -17,10 +14,6 @@ use spin::Mutex;
 const LINES: usize = 64;
 /// bytes de texto por linha (o resto da linha eh truncado)
 const WIDTH: usize = 125;
-/// setores da regiao no disco: 1 cabecalho + 17 de dados
-const SECTORS: usize = 18;
-/// setores de dados (= 64 linhas x 136 bytes / 512)
-const DATA_SECTORS: usize = 17;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -28,8 +21,7 @@ pub enum Level {
     Erro,
 }
 
-/// Uma linha do log. Layout fixo (repr(C)) para poder ser copiada crua para o
-/// disco e de volta: 8 (tick) + 2 (len) + 1 (nivel) + 125 (texto) = 136 bytes.
+/// Uma linha do log: 8 (tick) + 2 (len) + 1 (nivel) + 125 (texto) = 136 bytes.
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Line {
@@ -48,9 +40,8 @@ impl Line {
     };
 }
 
-// o disco assume exatamente esse tamanho: quebra o build se alguem mexer
+// o anel cabe em 8,5 KiB e o layout eh fixo: quebra o build se alguem mexer
 const _: () = assert!(core::mem::size_of::<Line>() == 136);
-const _: () = assert!(core::mem::size_of::<Line>() * LINES == DATA_SECTORS * 512);
 
 struct Log {
     slots: [Line; LINES],
@@ -202,99 +193,6 @@ pub fn snapshot(level: Option<Level>, buf: &mut [u8]) -> usize {
     sink.1
 }
 
-/// Copia o anel para a regiao de log do disco; devolve quantos setores gravou
-/// (0 = imagem sem regiao de log).
-pub fn flush() -> usize {
-    let sector = match crate::image::header() {
-        Some(h) if h.log_sector != 0 => h.log_sector,
-        _ => return 0,
-    };
-    // o master ATA eh mesmo o disco desta imagem? Sem essa checagem, um boot
-    // de pendrive num micro com disco interno gravaria 18 setores fixos por
-    // cima dos dados do outro disco
-    if !crate::image::disk_is_image() {
-        // pela serial, nao pelo log: a mensagem precisa sair mesmo se o anel
-        // estiver cheio justamente do que se queria gravar
-        to_serial(format_args!(
-            "K? flush recusado: master ATA nao eh o disco da imagem\n"
-        ));
-        return 0;
-    }
-
-    // copia os slots para um buffer ANTES de gravar: a gravacao eh lenta e o
-    // lock do anel nao pode ficar na mao durante o ATA (um ISR que logasse
-    // giraria para sempre com IF=0)
-    let mut buf = [0u8; SECTORS * 512];
-    {
-        let log = LOG.lock();
-        let head = &mut buf[..512];
-        head[0..4].copy_from_slice(b"KLOG"); // magica
-        head[4..12].copy_from_slice(&log.total.to_le_bytes());
-        head[12..16].copy_from_slice(&(log.next as u32).to_le_bytes());
-        head[16..20].copy_from_slice(&1u32.to_le_bytes()); // versao do formato
-        let src = &log.slots as *const [Line; LINES] as *const u8;
-        unsafe {
-            core::ptr::copy_nonoverlapping(src, buf.as_mut_ptr().add(512), DATA_SECTORS * 512);
-        }
-    }
-
-    let mut gravados = 0usize;
-    for i in 0..SECTORS {
-        let mut s = [0u8; 512];
-        s.copy_from_slice(&buf[i * 512..(i + 1) * 512]);
-        if crate::disk::write_sector(sector + i as u32, &s).is_err() {
-            return gravados; // parcial: para no primeiro erro
-        }
-        gravados += 1;
-    }
-    // desligar a maquina depois pode perder os ultimos setores do cache
-    let _ = crate::disk::flush_cache();
-    gravados
-}
-
-/// Le a regiao de log do disco para o anel (chamada no boot). Magica invalida
-/// ou imagem sem a regiao: nao faz nada.
-pub fn restore() {
-    let sector = match crate::image::header() {
-        Some(h) if h.log_sector != 0 => h.log_sector,
-        _ => return,
-    };
-
-    // le tudo antes de tocar no anel (mesmo motivo do flush)
-    let mut buf = [0u8; SECTORS * 512];
-    for i in 0..SECTORS {
-        let mut s = [0u8; 512];
-        if crate::disk::read_sector(sector + i as u32, &mut s).is_err() {
-            return;
-        }
-        buf[i * 512..(i + 1) * 512].copy_from_slice(&s);
-    }
-    if &buf[0..4] != b"KLOG" {
-        return; // regiao zerada (ou lixo): sem log anterior
-    }
-    let mut b = [0u8; 8];
-    b.copy_from_slice(&buf[4..12]);
-    let total = u64::from_le_bytes(b);
-    let mut b4 = [0u8; 4];
-    b4.copy_from_slice(&buf[12..16]);
-    let next = u32::from_le_bytes(b4) as usize;
-    b4.copy_from_slice(&buf[16..20]);
-    let versao = u32::from_le_bytes(b4);
-    if next >= LINES || versao != 1 {
-        return;
-    }
-    let mut log = LOG.lock();
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            buf.as_ptr().add(512),
-            &mut log.slots as *mut [Line; LINES] as *mut u8,
-            DATA_SECTORS * 512,
-        );
-    }
-    log.next = next;
-    log.total = total;
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -351,25 +249,5 @@ pub(crate) mod tests {
         assert_eq!(text.lines().count(), 1, "so a linha de erro deveria passar");
         assert!(text.contains("erro um"), "conteudo: {text}");
         assert!(!text.contains("info"), "vazou linha de info: {text}");
-    }
-
-    /// integracao: grava no disco, esvazia o anel e le de volta
-    pub(crate) fn disk_roundtrip() {
-        clear();
-        for i in 0..5 {
-            push(Level::Erro, format_args!("persistida {i}"));
-        }
-        let mut buf = [0u8; 4096];
-        let antes = snapshot(None, &mut buf);
-
-        let gravados = flush();
-        assert_eq!(gravados, SECTORS, "nem todos os setores foram gravados");
-
-        clear();
-        assert_eq!(snapshot(None, &mut buf), 0, "clear nao esvaziou o anel");
-
-        restore();
-        let depois = snapshot(None, &mut buf);
-        assert_eq!(antes, depois, "o que voltou do disco difere do que foi gravado");
     }
 }

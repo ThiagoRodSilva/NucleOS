@@ -116,7 +116,10 @@ pub struct TrapFrame {
 
 
 
-pub const VEC_SYSCALL: u8 = 0x80;
+/// porta de syscall do usuario: instrucao `syscall` (arch::syscall) e, no
+/// kernel, o `int 0x80` interno deste vetor. u64 para servir de padrao no match
+/// do handler.
+pub const VEC_SYSCALL: u64 = 0x80;
 
 // align(16): cada entrada precisa de 16 bytes e o array precisa de base alinhada
 #[repr(C, align(16))]
@@ -236,9 +239,12 @@ pub fn init() {
     let stub_base = core::ptr::addr_of!(int_stubs) as u64;
     let mut entries = [IdtEntry::MISSING; 256];
     for (vec, entry) in entries.iter_mut().enumerate() {
-        // vetores de excecao: so o kernel chama. syscall: DPL 3 (usuario).
-        let dpl = if vec == VEC_SYSCALL as usize { 3 } else { 0 };
-        *entry = IdtEntry::new(stub_base + vec as u64 * 16, dpl);
+        // Todos os vetores com DPL 0: excecoes e IRQs sao coisa do kernel. O
+        // usuario nao chama mais por `int 0x80` — ele passa pela instrucao
+        // `syscall` (ver arch::syscall), que nao olha a IDT. Um `int 0x80` de
+        // ring 3 agora da #GP, de proposito: pega userspace ainda preso a
+        // convencao antiga em vez de atender silenciosamente.
+        *entry = IdtEntry::new(stub_base + vec as u64 * 16, 0);
     }
 
     let base;
@@ -264,6 +270,8 @@ pub fn init() {
         serial_println!("K2 idt ok");
         pic_init();
         serial_println!("K3 pic ok");
+        // long mode ativo e IF desligado: os MSR do syscall so existem aqui
+        crate::arch::syscall::init();
         crate::serial::enable_rx_interrupt();
         serial_println!("K3c serial rx irq ok");
         pit_init();
@@ -290,12 +298,16 @@ pub extern "C" fn interrupt_handler(frame: *mut TrapFrame, vector: u64, error: u
             handle_scancode(scancode);
         }
         0x24 => {
-            // serial (COM1 = IRQ4): le o byte e trata como o teclado
-            let byte = inb(0x3F8);
+            // serial (COM1 = IRQ4): dentro da ISR so `inb` — o processamento
+            // (eco + tela) eh lento e a FIFO do 16550 tem 16 bytes: ecoar aqui
+            // estoura a FIFO no meio de um comando comprido. Os bytes vao para
+            // a fila do shell, que processa fora da interrupcao.
+            while inb(0x3FD) & 0x01 != 0 {
+                crate::shell::rx_push(inb(0x3F8));
+            }
             pic_eoi(vector);
-            crate::shell::handle_byte(byte);
         }
-        0x80 => {
+        VEC_SYSCALL => {
             // porta de syscall: int 0x80 com DPL 3
             crate::proc::syscall::dispatch(unsafe { &mut *frame });
         }
@@ -349,8 +361,6 @@ fn panic_exception(frame: *mut TrapFrame, vector: u64, error: u64) {
         crate::serial::_print_raw_byte(b);
     }
 
-    // persiste: depois do reboot, `log` mostra tudo isso
-    crate::log::flush();
     // ring 3: a falta de pagina EH do processo, nao da maquina â€” morre ele e
     // outra tarefa assume (o resto do kernel segue vivo)
     if f.cs & 3 == 3 {

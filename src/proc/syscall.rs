@@ -2,7 +2,7 @@
 //!
 //! Registros na entrada: rax = numero, rdi/rsi/rdx = argumentos.
 //! Ponteiros vindos do usuario só existem no espaço de endereços do processo,
-//! então a cópia troca o CR3 temporariamente (1 CPU: interrupções desligadas).
+//! portanto a cópia troca o CR3 temporariamente (1 CPU: interrupções desligadas).
 
 use crate::arch::{irq_restore, irq_save};
 use crate::interrupts::TrapFrame;
@@ -129,21 +129,18 @@ fn sys_write(fd: u64, ptr: u64, len: u64) -> u64 {
             }
             len
         }
-        // descritor de arquivo: grava no VFS
-        _ => match crate::fs::vfs::write(fd as u32, &buf) {
-            Some(n) => n as u64,
-            None => !0,
-        },
+        // VFS somente leitura: escrever em descritor de arquivo nao existe
+        _ => !0,
     }
 }
 
-/// open(caminho, flags) -> descritor (ou -1)
-unsafe fn sys_open(path: u64, flags: u64) -> u64 {
+/// open(caminho) -> descritor (ou -1)
+unsafe fn sys_open(path: u64) -> u64 {
     let path = match unsafe { path_from_user(path) } {
         Some(p) => p,
         None => return !0,
     };
-    match crate::fs::vfs::open(&path, flags) {
+    match crate::fs::vfs::open(&path) {
         Some(fd) => fd as u64,
         None => !0,
     }
@@ -169,6 +166,15 @@ unsafe fn sys_read(fd: u64, ptr: u64, len: u64) -> u64 {
 }
 
 pub fn dispatch(frame: &mut TrapFrame) {
+    // SAFETY do sysret: um RSP de usuario fora da area de usuario faria o page
+    // fault sair com CS de kernel e travar a maquina em vez de matar o
+    // processo. Antes de devolver a CPU, confere que ela pode voltar. No
+    // `int 0x80` o campo tambem existe (a CPU empurra o RSP do usuario), entao
+    // a checagem vale para os dois caminhos.
+    if frame.rsp < paging::USER_BASE {
+        exit_current();
+    }
+
     let number = frame.rax;
     let (a, b, c) = (frame.rdi, frame.rsi, frame.rdx);
     let result = match number {
@@ -182,7 +188,7 @@ pub fn dispatch(frame: &mut TrapFrame) {
             sched::sleep_ms(a);
             0
         }
-        SYS_OPEN => unsafe { sys_open(a, b) },
+        SYS_OPEN => unsafe { sys_open(a) },
         SYS_READ => unsafe { sys_read(a, b, c) },
         SYS_CLOSE => {
             crate::fs::vfs::close(a as u32);

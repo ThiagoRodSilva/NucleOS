@@ -12,7 +12,6 @@ mod arch;
 mod vga_buffer;
 mod boot;
 mod disk;
-mod drv;
 mod fs;
 mod image;
 mod interrupts;
@@ -25,9 +24,9 @@ mod tests;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_main() -> ! {
-    // log da sessao anterior (se o disco tiver a regiao): vem antes de qualquer
-    // linha nova, para o `log` mostrar o que aconteceu antes deste boot
-    log::restore();
+    // o caminho UEFI nao programa o UART: sem isso o receptor tem 1 byte so
+    // (no BIOS o setor de boot ja programou, e a chamada aqui eh idempotente)
+    crate::serial::init();
     serial_println!("K0 kernel_main");
     // feature `test`: em vez do boot normal, roda a suite no QEMU e sai pelo
     // isa-debug-exit (tools/test.ps1 le o codigo de saida)
@@ -64,7 +63,6 @@ pub extern "C" fn kernel_main() -> ! {
     interrupts::init();
     serial_println!("K5 interrupcoes ok");
 
-    drv::init();
     fs::init();
 
     // duas tarefas de demonstracao: provam preempcao pelo timer
@@ -107,14 +105,11 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     log_erro!("PANIC: {info}");
     #[cfg(test)]
     {
-        // um assert quebrou: persiste o log e sai com codigo de falha
-        crate::log::flush();
+        // um assert quebrou: sai com codigo de falha
         crate::tests::exit(crate::tests::EXIT_FAIL);
     }
     #[cfg(not(test))]
     {
-        // persiste para o comando `log` depois do reboot
-        crate::log::flush();
         loop {
             unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags)) };
         }

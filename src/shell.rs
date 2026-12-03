@@ -20,16 +20,13 @@ const HELP: &[(&str, &str)] = &[
     ("echo <texto>", "repete o texto"),
     ("ps", "tarefas vivas com pid e estado"),
     ("mem", "paginas de RAM livres"),
-    ("drv", "drivers registrados no boot"),
-    ("pci", "varre o PCI e lista os dispositivos"),
     ("tela", "joga a tela na serial (diagnostico remoto)"),
     ("ls", "arquivos montados (ramfs + initrd)"),
     ("cd <dir>", "entra no diretorio (sem arg: mostra onde esta)"),
     ("cat <arquivo>", "mostra o conteudo do arquivo"),
     ("sector <lba>", "dump hexadecimal de um setor do disco"),
-    ("log [erro|flush]", "mostra o log (erro: so falhas; flush: grava no disco)"),
+    ("log [erro]", "mostra o log (erro: so falhas)"),
     ("run", "carrega o programa de usuario e roda em ring 3"),
-    ("fault", "provoca um page fault (trava a maquina)"),
 ];
 
 #[derive(Clone, Copy)]
@@ -48,6 +45,65 @@ static LINE_READY: AtomicBool = AtomicBool::new(false);
 /// entidade "diretorio": o cd eh so um prefixo que o shell aplica nos
 /// caminhos relativos de ls/cat.
 static CWD: Mutex<String> = Mutex::new(String::new());
+
+/// Fila de bytes recebidos pela serial.
+///
+/// A ISR da IRQ4 so faz `inb` e guarda aqui; o loop do shell processa (eco +
+/// tela), o que eh lento demais para acontecer dentro da interrupcao — a FIFO
+/// do 16550 tem 16 bytes e estourava no meio de um comando comprido.
+/// Tamanho fixo: a ISR nao pode alocar no heap.
+const RX_MAX: usize = 256;
+
+#[derive(Clone, Copy)]
+struct RxQueue {
+    buf: [u8; RX_MAX],
+    head: usize,
+    tail: usize,
+}
+
+static RX: Mutex<RxQueue> = Mutex::new(RxQueue {
+    buf: [0; RX_MAX],
+    head: 0,
+    tail: 0,
+});
+
+/// chamado pela ISR da serial (e pelo polling do shell): guarda um byte
+pub(crate) fn rx_push(byte: u8) {
+    without_interrupts(|| {
+        let mut q = RX.lock();
+        let next = (q.head + 1) % RX_MAX;
+        let head = q.head;
+        if next != q.tail {
+            q.buf[head] = byte;
+            q.head = next;
+        }
+        // fila cheia: o byte se perde. Melhor que travar a ISR (ou o shell)
+        // esperando por espaco.
+    });
+}
+
+/// Processa o que esta na fila, na ordem de chegada. Um byte por vez e com o
+/// lock solto entre eles: a ISR precisa conseguir dar `rx_push` enquanto o eco
+/// (lento) acontece — se nao, ela giraria com IF=0.
+fn rx_drain(mut f: impl FnMut(u8)) {
+    loop {
+        let byte = without_interrupts(|| {
+            let mut q = RX.lock();
+            let tail = q.tail;
+            if tail != q.head {
+                let b = q.buf[tail];
+                q.tail = (tail + 1) % RX_MAX;
+                Some(b)
+            } else {
+                None
+            }
+        });
+        match byte {
+            Some(b) => f(b),
+            None => return,
+        }
+    }
+}
 
 /// Junta cwd + path (relativo) ou normaliza path (absoluto), removendo '.'
 /// e '..'. Funcao pura — o cwd entra por parametro para ser testavel.
@@ -155,13 +211,13 @@ pub fn handle_byte(c: u8) {
 pub fn run() -> ! {
     print_prompt();
     loop {
-        // entrada remota pela serial: a IRQ4 ja entrega os bytes durante a
-        // execucao dos comandos; este polling cobre o que chegar com a IRQ
-        // mascarada e esvazia o FIFO antes do proximo hlt
+        // o que chegou com a IRQ4 desligada (durante o boot) ainda esta na FIFO
+        // do UART: puxa para a fila antes de dormir
         while crate::arch::ports::inb(0x3FD) & 0x01 != 0 {
-            let byte = crate::arch::ports::inb(0x3F8);
-            handle_byte(byte);
+            rx_push(crate::arch::ports::inb(0x3F8));
         }
+        // processa a fila (eco + tela): devagar, e por isso fora da ISR
+        rx_drain(handle_byte);
 
         if LINE_READY.swap(false, Ordering::Relaxed) {
             // drena a linha digitada (chars durante a execucao vao pra proxima)
@@ -255,27 +311,11 @@ pub(crate) fn execute(line: &str) {
                 frames * crate::mm::pmm::FRAME_SIZE / 1024
             );
         }
-        Some("fault") => {
-            // prova o tratamento de excecao: page fault com endereço conhecido
-            let ptr = 0xDEAD_0000 as *const u64;
-            println!("lendo {:#x} para provocar page fault...", ptr as u64);
-            let value = unsafe { core::ptr::read_volatile(ptr) };
-            println!("leu {value:#x} (nao deveria chegar aqui)");
-        }
         Some("tela") => {
             // espelha o conteudo do VGA na serial (diagnostico remoto)
             for line in vga_buffer::visible_text() {
                 serial_println!("{line}");
             }
-        }
-        Some("drv") => {
-            for name in crate::drv::names() {
-                println!("  {name}");
-            }
-        }
-        Some("pci") => {
-            let found = crate::drv::pci::scan();
-            println!("pci: {found} dispositivos");
         }
         Some("ls") => {
             let cwd = CWD.lock().clone();
@@ -343,8 +383,7 @@ pub(crate) fn execute(line: &str) {
         Some("log") => match parts.next() {
             None => dump_log(None),
             Some("erro") => dump_log(Some(crate::log::Level::Erro)),
-            Some("flush") => println!("log gravado: {} setores no disco", crate::log::flush()),
-            Some(_) => println!("uso: log [erro|flush]"),
+            Some(_) => println!("uso: log [erro]"),
         },
         Some(other) => println!("comando desconhecido: {other}"),
     }

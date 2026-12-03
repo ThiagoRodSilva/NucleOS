@@ -28,36 +28,15 @@ Everything below was verified against the checked-out tree; where the repo's own
   disk, i.e. **no image header, no user payload, no initrd**. Use
   `tools\run.ps1` for a real boot.
 
-## THE gotcha: every script hardcodes the wrong repo root
+## Every script finds the repo by itself
 
-`tools\*.ps1` all start with `$root = "C:\Users\Thiago\OS"` (and `build.ps1`,
-`make-esp.ps1`, `log-export.ps1` also default parameters to that path). This
-checkout is `C:\Users\Thiago\Documents\Rust\NucleOS`, so `tools\run.ps1`,
-`run-uefi.ps1`, `qemu.ps1` and **`cargo test`** fail immediately with
-
-```
-nasm: fatal: unable to open input file `C:\Users\Thiago\OS\user\hello.asm'
-```
-
-Verified workaround that edits nothing in the repo — build the image yourself and
-run QEMU yourself (this is what the test runner does internally):
-
-```powershell
-$root = $PWD
-$bin  = "<output of cargo test --no-run>"   # target\...\debug\build\os\<hash>\out\os-<hash>
-nasm -f bin "$root\user\hello.asm" -o "$root\build\hello.bin"
-tar --format ustar -cf "$root\build\initrd.tar" -C "$root\user\initrd" .
-powershell -File tools\build.ps1 -Artifact $bin -UserBin "$root\build\hello.bin" `
-    -Initrd "$root\build\initrd.tar" -Out "$root\build\test.img"
-& "C:\Program Files\qemu\qemu-system-x86_64.exe" -display none -serial stdio -m 512M `
-    -drive format=raw,file="$root\build\test.img" -device isa-debug-exit,iobase=0xf4,iosize=0x04
-# exit 33 = pass, 35 = fail (QEMU exits with (code << 1) | 1)
-```
-
-`build\os.img` works with default arguments only after the payload paths are
-passed explicitly. Note `build.ps1` also appends the 18-sector persistent-log
-region and then calls `make-esp.ps1`; that call fails (non-fatal) while `$root`
-is wrong, even though `os.img` was already written.
+`tools\*.ps1` resolve the repo root from `$PSScriptRoot` (`Split-Path
+$PSScriptRoot -Parent`), and the parameter defaults use `$PSScriptRoot` too —
+nothing is hardcoded to a machine. `tools\make-image.ps1` is the single source
+of the build order (nasm → tar → `build.ps1`); `run.ps1`, `run-uefi.ps1`,
+`qemu.ps1` and `qemu-test.ps1` all call it instead of each one repeating the
+preamble (they used to drift: `qemu.ps1` forgot `-Initrd` and booted without
+the initrd).
 
 ## Tests
 
@@ -67,11 +46,9 @@ is wrong, even though `os.img` was already written.
 - A new test goes in a `#[cfg(test)] mod tests` **inside the owning file** *and*
   must be registered in the `TESTS` array in `src/tests.rs` — that list is the
   only thing that runs.
-- `panic = "abort"` in both profiles: the first failing assert flushes the log,
-  exits 35 and the rest of the suite never runs. The failing test name is on
-  serial just before.
-- Artifacts for debugging a run on the host: `build\serial-test.log` (raw serial)
-  and `build\test.log` (structured log, via `tools\log-export.ps1`).
+- `panic = "abort"` in both profiles: the first failing assert exits 35 and the
+  rest of the suite never runs. The failing test name is on serial just before.
+- Artifact for debugging a run on the host: `build\serial-test.log` (raw serial).
 - `tools\qemu-test.ps1` kills QEMU after 120 s and prints `TESTES: TRAVOU`.
 
 ## Debugging the kernel
@@ -80,29 +57,29 @@ is wrong, even though `os.img` was already written.
   always started with `-display none`, so VGA output is invisible remotely — the
   shell command `tela` mirrors the visible VGA text to serial. Use it, or you
   will stare at a blank serial log.
-- Serial (0x3F8, 115200 8N1) boot markers: `K0..K8` in normal boot, `K4/K5` for
-  scheduler, `T0..T4` in the test runner. If output stops at one, that's the
-  stage that broke.
-- Persistent disk log: `log` shell command (previous session after a reboot),
-  `log flush` to force a write; `tools\log-export.ps1 -Image build\os.img`
-  decodes it on the host without booting.
+- Serial (0x3F8, 115200 8N1) boot markers: `K0..K8` in normal boot (`K3d` is the
+  syscall MSRs), `K4/K5` for scheduler, `T0..T4` in the test runner. If output
+  stops at one, that's the stage that broke.
+- The kernel log is an in-RAM ring (`src\log.rs`, last 64 lines) read with the
+  `log` shell command; nothing is persisted to disk, so persisting a failure
+  before power-off means watching serial.
 - List the shell commands with `help` inside the VM.
 
 ## Disk image layout (BIOS/MBR, `build\os.img`)
 
-`sector 0` = 16-bit boot sector at 0x7C00 → `sector 1` = 28-byte image header at
-0x7E00 (`magic "KSO!"`, kernel/user/initrd sector+count, `log_sector`) → kernel
-(flat, `.text` at 0x8000) → user ELF → initrd tar → 18 log sectors.
+`sector 0` = 16-bit boot sector at 0x7C00 → `sector 1` = 24-byte image header at
+0x7E00 (`magic "KSO!"`, kernel/user/initrd sector+count) → kernel (flat,
+`.text` at 0x8000) → user ELF → initrd tar. No log region: the log ring is
+RAM-only.
 
 - `tools\build.ps1` synthesises the user ELF itself (a single `PT_LOAD` around the
   flat nasm image at `0x1_0000_0000_0000`): the MinGW `ld` cannot link ELF, so
   `user\hello.asm` must stay a `-f bin` rip-relative blob.
 - `boot.ld`, `src\image.rs` and `tools\build.ps1` encode the same layout three
-  times — change one, change all three.
+  times — change one, change all three. The header is 24 bytes, not 28; old
+  `build\*.img` files have to be regenerated.
 - The user binary is *inside the kernel's image*; the kernel reads it back over
   ATA (only the boot sector is read by BIOS INT 13h).
-- `src\log.rs` has `const` asserts pinning the on-disk 136-byte log line layout;
-  `log-export.ps1` mirrors it in PowerShell. Both must move together.
 
 ## UEFI path
 
@@ -123,9 +100,15 @@ is wrong, even though `os.img` was already written.
   lock, so a plain `TASKS.lock()` across a switch deadlocks with IF=0.
 - Preemption happens *inside* IRQ0 (single CPU, `switch_to` is called from the
   ISR), not in a scheduler loop.
+- Userspace calls the kernel with the `syscall` instruction, not `int 0x80`
+  (`src\arch\syscall.rs`): rax = number, rdi/rsi/rdx = args. `syscall` clobbers
+  **RCX and R11** (they come back as the return address and RFLAGS, per the ABI),
+  and `sysretq` (REX.W) is the 64-bit exit — plain `sysret` returns through the
+  32-bit path with a truncated RIP. `int 0x80` from ring 3 is now deliberately a
+  #GP, to catch userspace still on the old convention.
 - `panic_handler` logs through `serial`/`log` only — it must never take the VGA
   lock (the panicking code may already hold it).
 - PMM caps real RAM at 512 MiB (QEMU is run with `-m 512M`); don't raise it
   without also raising the QEMU memory.
 - Known limits are marked `shortcut:` in the source (`sched`, `vfs`, `pmm`,
-  `log`, `interrupts`, `block`). Read them before changing that code.
+  `log`, `interrupts`, `syscall`). Read them before changing that code.

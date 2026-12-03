@@ -69,6 +69,9 @@ pub fn read_sector(lba: u32, buf: &mut [u8; 512]) -> Result<(), &'static str> {
 }
 
 /// escreve um setor de 512 bytes no LBA informado
+/// shortcut: nenhum sistema de arquivos gravavel, entao ninguem chama — o
+/// caminho fica pronto (com o flush_cache abaixo) para quando houver.
+#[allow(dead_code)]
 pub fn write_sector(lba: u32, buf: &[u8; 512]) -> Result<(), &'static str> {
     wait_not_bsy()?;
 
@@ -96,6 +99,7 @@ pub fn write_sector(lba: u32, buf: &[u8; 512]) -> Result<(), &'static str> {
 /// Força a saída do cache do disco (FLUSH CACHE, 0xE7). Uma escrita só garante
 /// a transferência dos dados: sem o flush, desligar a máquina pode perder
 /// justamente os últimos setores — os do crash.
+#[allow(dead_code)]
 pub fn flush_cache() -> Result<(), &'static str> {
     wait_not_bsy()?;
     outb(COMMAND, 0xE7);

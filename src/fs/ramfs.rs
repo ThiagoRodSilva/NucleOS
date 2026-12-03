@@ -10,11 +10,9 @@ pub fn mount() {
     vfs::mount(File {
         path: "/bemvindo.txt".into(),
         data: BEMVINDO.to_vec(),
-        writable: true,
     });
     vfs::mount(File {
         path: "/leiame".into(),
         data: LEIAME.to_vec(),
-        writable: true,
     });
 }

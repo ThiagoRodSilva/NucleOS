@@ -1,9 +1,11 @@
 ; Programa de usuario de demonstracao (ring 3).
-; Convencao de syscall: rax = numero, rdi/rsi/rdx = argumentos, int 0x80.
+; Convencao de syscall: rax = numero, rdi/rsi/rdx = argumentos, instrucao
+; `syscall`. A ABI dessa instrucao clausura RCX e R11 (volta para o usuario com
+; o endereco de retorno e o RFLAGS), por isso este programa guarda o fd em rbx.
 ;   exit(code)      = 0
 ;   write(fd,p,len) = 1   (fd 1/2 = console; outros = arquivo do VFS)
 ;   sleep(ms)       = 2
-;   open(caminho, flags) = 3   (flags bit 0 = escrita; devolve descritor)
+;   open(caminho)      = 3
 ;   read(fd, buf, len)   = 4   (devolve bytes lidos)
 ;   close(fd)       = 5
 ; Montado com `nasm -f bin`: imagem plana, enderecamento rip-relativo, entao a
@@ -18,25 +20,24 @@ _start:
     mov     rdi, 1
     lea     rsi, [msg]
     mov     rdx, msglen
-    int     0x80
+    syscall
 
     ; sleep(1000)
     mov     rax, 2
     mov     rdi, 1000
-    int     0x80
+    syscall
 
     ; write(1, msg2, len)
     mov     rax, 1
     mov     rdi, 1
     lea     rsi, [msg2]
     mov     rdx, msg2len
-    int     0x80
+    syscall
 
     ; ---- arquivos: open/read/write/close em ring 3 ----
     mov     rax, 3          ; open
     lea     rdi, [caminho]
-    xor     esi, esi        ; flags 0 = leitura
-    int     0x80
+    syscall
     cmp     rax, -1
     je      falhou
     mov     rbx, rax        ; fd
@@ -45,17 +46,17 @@ _start:
     mov     rdi, rbx
     lea     rsi, [buf]
     mov     rdx, 64
-    int     0x80
+    syscall
     mov     rdx, rax        ; bytes lidos
 
     mov     rax, 1          ; write(1, buf, lidos)
     mov     rdi, 1
     lea     rsi, [buf]
-    int     0x80
+    syscall
 
     mov     rax, 5          ; close(fd)
     mov     rdi, rbx
-    int     0x80
+    syscall
     jmp     fim
 
 falhou:
@@ -63,7 +64,7 @@ falhou:
     mov     rdi, 1
     lea     rsi, [msgerro]
     mov     rdx, msgerrolen
-    int     0x80
+    syscall
 
 ; ---- prova da validacao de ponteiro ----
     ; read com endereco FORA da area do usuario: o kernel tem que recusar
@@ -72,14 +73,14 @@ falhou:
     mov     rdi, 3          ; fd arbitrario: o ponteiro falha primeiro
     mov     rsi, 0x10       ; abaixo de USER_BASE
     mov     rdx, 8
-    int     0x80
+    syscall
     cmp     rax, -1
     jne     validacao_ruim
     mov     rax, 1
     mov     rdi, 1
     lea     rsi, [msgval]
     mov     rdx, msgvallen
-    int     0x80
+    syscall
     jmp     fim
 
 validacao_ruim:
@@ -87,13 +88,13 @@ validacao_ruim:
     mov     rdi, 1
     lea     rsi, [msgbad]
     mov     rdx, msgbadlen
-    int     0x80
+    syscall
 
 fim:
     ; exit(0)
     mov     rax, 0
     xor     edi, edi
-    int     0x80
+    syscall
 
 halt:
     hlt

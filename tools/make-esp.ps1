@@ -8,12 +8,12 @@
 # embutido por include_bytes! — por isso este script roda DEPOIS do kernel.
 
 param(
-    [string]$Efi = "C:\Users\Thiago\OS\target\x86_64-unknown-uefi\release\boot-efi.efi",
-    [string]$Out = "C:\Users\Thiago\OS\build\esp.img"
+    [string]$Efi = "$PSScriptRoot\..\target\x86_64-unknown-uefi\release\boot-efi.efi",
+    [string]$Out = "$PSScriptRoot\..\build\esp.img"
 )
 
 $ErrorActionPreference = "Stop"
-$root = "C:\Users\Thiago\OS"
+$root = Split-Path $PSScriptRoot -Parent
 
 # 1) build do loader. SEMPRE: o kernel (build/os.img) entra embutido via
 #    include_bytes!, entao um os.img novo exige .efi novo — o cargo detecta a

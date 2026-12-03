@@ -6,15 +6,15 @@
 # um ELF64 ET_EXEC com um unico PT_LOAD sobre a imagem plana do nasm.
 
 param(
-    [string]$Artifact = "C:\Users\Thiago\OS\target\x86_64-unknown-none\release\os",
-    [string]$Out = "C:\Users\Thiago\OS\build\os.img",
-    [string]$UserBin = "C:\Users\Thiago\OS\build\hello.bin",
+    [string]$Artifact = "$PSScriptRoot\..\target\x86_64-unknown-none\release\os",
+    [string]$Out = "$PSScriptRoot\..\build\os.img",
+    [string]$UserBin = "$PSScriptRoot\..\build\hello.bin",
     [string]$Initrd = "",
     [switch]$NoUser
 )
 
 $ErrorActionPreference = "Stop"
-$root = "C:\Users\Thiago\OS"
+$root = Split-Path $PSScriptRoot -Parent
 $LOAD_ADDR = 0x0000100000000000
 
 function Pad512([byte[]]$b) {
@@ -90,7 +90,7 @@ if (-not $NoUser) {
     $userSectors = [int]($userBytes.Length / 512)
 }
 
-$hdr = New-Object byte[] 28
+$hdr = New-Object byte[] 24
 PutU32 $hdr 0  0x4B534F21   # "KSO!"
 PutU32 $hdr 4  $kernelSectors
 PutU32 $hdr 8  $userSector
@@ -104,21 +104,16 @@ if ($Initrd -and (Test-Path $Initrd)) {
 }
 PutU32 $hdr 16 $initrdSector
 PutU32 $hdr 20 $initrdSectors
+# 24 bytes no total: magica + kernel/user/initrd (setor + sectores). Sem regiao
+# de log no disco — o anel de src/log.rs vive so na RAM e sai pela serial.
 
-# ---- regiao de log persistente (src/log.rs): 18 setores logo depois do
-# initrd. Zerada = magica invalida = "sem log anterior" no boot; o kernel
-# le/grava por ATA nos LBBA indicados por log_sector.
-$logSector = $initrdSector + $initrdSectors
-PutU32 $hdr 24 $logSector
-$logBytes = New-Object byte[] (18 * 512)
-
+# ---- cabecalho (setor 1): magica + setores do kernel/usuario/initrd ----
 [Array]::Copy($hdr, 0, $kernel, 512, $hdr.Length)
 
 $parts = New-Object System.Collections.ArrayList
 [void]$parts.Add($kernel)
 if ($userSectors -gt 0) { [void]$parts.Add($userBytes) }
 if ($initrdSectors -gt 0) { [void]$parts.Add($initrdBytes) }
-[void]$parts.Add($logBytes)
 
 $size = 0
 foreach ($p in $parts) { $size += $p.Length }

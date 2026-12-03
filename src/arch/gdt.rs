@@ -20,6 +20,11 @@ pub struct Tss {
     bytes: [u8; TSS_LIMIT],
 }
 
+/// `pub` + `#[unsafe(no_mangle)]`: o entry de `syscall` (arch::syscall) le o
+/// RSP0 direto deste simbolo por endereco RIP-relative.
+#[unsafe(no_mangle)]
+pub static TSS: SyncCell<Tss> = SyncCell::new(Tss::new());
+
 impl Tss {
     pub const fn new() -> Self {
         let mut tss = Tss {
@@ -62,7 +67,6 @@ impl<T> SyncCell<T> {
     }
 }
 
-static TSS: SyncCell<Tss> = SyncCell::new(Tss::new());
 static GDT: SyncCell<[u64; 8]> = SyncCell::new([0; 8]);
 
 #[repr(C, packed)]

@@ -9,15 +9,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$root = "C:\Users\Thiago\OS"
+$root = Split-Path $PSScriptRoot -Parent
 $qemu = "C:\Program Files\qemu\qemu-system-x86_64.exe"
 
 # 1. kernel -> imagem -> loader + volume FAT (mesmo pipeline do run.ps1)
-New-Item -ItemType Directory -Force -Path "$root\build" | Out-Null
-& nasm -f bin "$root\user\hello.asm" -o "$root\build\hello.bin"
-if ($LASTEXITCODE -ne 0) { throw "nasm falhou" }
-& tar --format ustar -cf "$root\build\initrd.tar" -C "$root\user\initrd" .
-& powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\build.ps1" -Initrd "$root\build\initrd.tar" | Out-Null
+& "$root\tools\make-image.ps1"
 if ($LASTEXITCODE -ne 0) { throw "build da imagem falhou" }
 
 # 2. copias do firmware OVMF: os .fd em C:\Program Files\qemu sao read-only

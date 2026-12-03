@@ -28,19 +28,3 @@ pub fn inw(port: u16) -> u16 {
     }
     value
 }
-
-#[inline(always)]
-pub fn outl(port: u16, value: u32) {
-    unsafe {
-        asm!("out dx, eax", in("dx") port, in("eax") value, options(nostack, preserves_flags));
-    }
-}
-
-#[inline(always)]
-pub fn inl(port: u16) -> u32 {
-    let value: u32;
-    unsafe {
-        asm!("in eax, dx", out("eax") value, in("dx") port, options(nostack, preserves_flags));
-    }
-    value
-}

@@ -13,7 +13,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$root = "C:\Users\Thiago\OS"
+$root = Split-Path $PSScriptRoot -Parent
 if (-not (Test-Path $Binary)) {
     $Binary = Join-Path (Get-Location) $Binary
     if (-not (Test-Path $Binary)) { throw "binario nao encontrado: $Binary" }
@@ -32,14 +32,7 @@ if (-not $isSuite) {
 
 # ---- cargo test: suite dentro do QEMU ----
 # payloads: usuario (nasm) + initrd (tar) — iguais aos do boot normal
-New-Item -ItemType Directory -Force -Path "$root\build" | Out-Null
-& nasm -f bin "$root\user\hello.asm" -o "$root\build\hello.bin"
-if ($LASTEXITCODE -ne 0) { throw "nasm falhou" }
-& tar --format ustar -cf "$root\build\initrd.tar" -C "$root\user\initrd" .
-if ($LASTEXITCODE -ne 0) { throw "tar falhou" }
-
-& powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\build.ps1" `
-    -Artifact $Binary -Initrd "$root\build\initrd.tar" -Out "$root\build\test.img" | Out-Null
+& "$root\tools\make-image.ps1" -Artifact $Binary -Out "$root\build\test.img"
 if ($LASTEXITCODE -ne 0) { throw "build da imagem falhou" }
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -54,13 +47,11 @@ $p = [System.Diagnostics.Process]::Start($psi)
 $task = $p.StandardOutput.ReadToEndAsync()
 
 function Save-Logs {
-    # serial cru + log estruturado: os dois arquivos para depurar no host
+    # serial cru: o arquivo para depurar no host
     $task.Wait(5000) | Out-Null
     $serial = $task.Result
     [System.IO.File]::WriteAllText("$root\build\serial-test.log", $serial)
     [Console]::Out.Write($serial)
-    & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\log-export.ps1" `
-        -Image "$root\build\test.img" -Out "$root\build\test.log"
 }
 
 if (-not $p.WaitForExit(120000)) {

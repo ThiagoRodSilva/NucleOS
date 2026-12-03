@@ -45,7 +45,6 @@ static TESTS: &[(&str, fn())] = &[
     ("log::wrap", crate::log::tests::wrap),
     ("log::truncate", crate::log::tests::truncate),
     ("log::levels", crate::log::tests::levels),
-    ("log::disk_roundtrip", crate::log::tests::disk_roundtrip),
     // ---- integracao: kernel montado, disco real, anel 3 ----
     ("integration::boot_state", integration::boot_state),
     ("integration::fs_from_disk", integration::fs_from_disk),
@@ -56,8 +55,6 @@ static TESTS: &[(&str, fn())] = &[
 ];
 
 pub fn run() -> ! {
-    // log da sessao anterior, se houver (mesma ordem do kernel_main)
-    crate::log::restore();
     serial_println!("T0 runner: {} testes", TESTS.len());
 
     // boot de producao, exceto as tarefas de demonstracao e o loop do shell
@@ -67,7 +64,6 @@ pub fn run() -> ! {
     serial_println!("T1 pmm ok: {free} quadros, heap ok");
     crate::proc::sched::init();
     crate::interrupts::init();
-    crate::drv::init();
     crate::fs::init();
     serial_println!("T2 boot de teste completo (timer ligado)");
 
@@ -78,8 +74,6 @@ pub fn run() -> ! {
     }
 
     serial_println!("T4 {} testes, todos PASS", TESTS.len());
-    // persiste a sessao inteira: o runner exporta para build/test.log
-    crate::log::flush();
     exit(EXIT_PASS)
 }
 
@@ -110,10 +104,7 @@ mod integration {
     pub(crate) fn boot_state() {
         assert!(crate::mm::pmm::free_frames() > 0, "nenhum quadro livre");
         assert_eq!(crate::proc::sched::count(), 1, "so a tarefa 0 deveria existir");
-        assert!(
-            crate::drv::names().iter().any(|n| n.contains("ata")),
-            "driver ATA nao registrado"
-        );
+        // o ATA nao precisa de registro: fs_from_disk le setores reais por ele
         assert!(crate::fs::vfs::lookup("/bemvindo.txt").is_some(), "ramfs nao montou");
         assert!(crate::fs::vfs::lookup("/leiame").is_some(), "ramfs nao montou");
 

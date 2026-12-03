@@ -1,18 +1,15 @@
 # Testa o kernel no QEMU com console serial interativa (entrada pela UART).
-# Uso:  powershell -File tools\qemu.ps1 [-Img <path>] [-Seconds 8] [-Commands @('ps','fault')]
+# Uso:  powershell -File tools\qemu.ps1 [-Img <path>] [-Seconds 8] [-Commands @('ps','run')]
 
 param(
-    [string]$Img = "C:\Users\Thiago\OS\build\os.img",
+    [string]$Img = "$PSScriptRoot\..\build\os.img",
     [int]$Seconds = 8,
     [string]$Commands = "",
     [switch]$NoRebuild
 )
 
 if (-not $NoRebuild) {
-    $root = "C:\Users\Thiago\OS"
-    & nasm -f bin "$root\user\hello.asm" -o "$root\build\hello.bin"
-    if ($LASTEXITCODE -ne 0) { throw "nasm falhou" }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\build.ps1" | Out-Null
+    & "$PSScriptRoot\make-image.ps1"
     if ($LASTEXITCODE -ne 0) { throw "build da imagem falhou" }
 }
 

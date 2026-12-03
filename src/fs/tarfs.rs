@@ -43,7 +43,6 @@ pub(crate) fn parse(bytes: &[u8]) -> Vec<File> {
             files.push(File {
                 path: alloc::format!("/initrd/{name}"),
                 data: bytes[data_start..data_start + size].to_vec(),
-                writable: false,
             });
         }
         off = next;
@@ -122,7 +121,6 @@ pub(crate) mod tests {
         assert_eq!(files.len(), 2, "so os 2 arquivos regulares deveriam entrar");
         assert_eq!(files[0].path, "/initrd/ola.txt");
         assert_eq!(files[0].data, b"conteudo do aq");
-        assert!(!files[0].writable, "initrd eh somente leitura");
         assert_eq!(files[1].path, "/initrd/pref.txt", "./ precisa ser removido");
         assert_eq!(files[1].data, b"xyz");
 

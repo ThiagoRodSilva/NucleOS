@@ -1,7 +1,8 @@
-//! Suporte de arquitetura x86_64: portas, GDT/TSS e sessões críticas.
+//! Suporte de arquitetura x86_64: portas, GDT/TSS, syscall e sessões críticas.
 
 pub mod gdt;
 pub mod ports;
+pub mod syscall;
 
 use core::arch::asm;
 

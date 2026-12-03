@@ -6,6 +6,7 @@
 # will have compiled files and executables
 debug/
 target/
+graphify-out/
 
 # artefatos gerados pelo tools/build.ps1 (nasm/tar recriam tudo)
 /build/

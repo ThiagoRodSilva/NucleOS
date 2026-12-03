@@ -184,7 +184,10 @@ uefi_entry:
     cli
     cld
 
-    # marca serial: 'U' = entrou por UEFI (o caminho BIOS marca B/E/Z/L)
+    # marca serial: 'U' = entrou por UEFI (o caminho BIOS marca B/E/Z/L).
+    # O UART 16550 nao eh programado aqui: quem faz isso eh o kernel, em
+    # serial::init(), chamado no comeco de kernel_main — sob UEFI o firmware
+    # deixou o receptor com 1 byte so, e a entrada serial perdia caracteres.
     mov $0x3F8, %edx
     mov $0x55, %al
     out %al, %dx
