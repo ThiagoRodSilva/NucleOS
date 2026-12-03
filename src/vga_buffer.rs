@@ -1,4 +1,4 @@
-//! Escrita no buffer de texto VGA (0xb8000) — saida basica do kernel.
+//! Escrita no buffer de texto VGA (0xb8000) â€” saida basica do kernel.
 
 use core::fmt;
 use spin::Mutex;
@@ -96,12 +96,14 @@ impl fmt::Write for Writer {
 static WRITER: Mutex<Writer> = Mutex::new(Writer::new());
 
 /// escreve um byte cru (usado pelo driver de teclado, dentro de ISR)
+/// sem interrupcao: a ISR do teclado tambem usa o lock do VGA â€” sem isso ela
+/// giraria para sempre se a thread fosse interrompida com o lock na mao
 pub fn print(byte: u8) {
-    WRITER.lock().write_byte(byte);
+    crate::arch::without_interrupts(|| WRITER.lock().write_byte(byte));
 }
 
 pub fn backspace() {
-    WRITER.lock().backspace();
+    crate::arch::without_interrupts(|| WRITER.lock().backspace());
 }
 
 pub fn clear() {
@@ -149,8 +151,56 @@ pub fn _print(args: fmt::Arguments) {
     });
 }
 
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// 80 colunas por linha: o 81o caractere desce para a linha seguinte.
+    pub(crate) fn wrap() {
+        clear();
+        for _ in 0..WIDTH {
+            print(b'a');
+        }
+        let lines = visible_text();
+        assert_eq!(lines[0].trim_end().len(), WIDTH, "linha 0 nao encheu");
+        assert!(lines[0].bytes().all(|b| b == b'a'), "linha 0 com outro caractere");
+        assert_eq!(lines[1].trim_end(), "", "linha 1 deveria estar vazia");
+
+        // proximo caractere: quebra de linha automatica
+        print(b'X');
+        let lines = visible_text();
+        assert!(lines[1].starts_with('X'), "caractere nao foi para a linha 1");
+
+        // \n explicito tambem desce
+        print(b'\n');
+        let lines = visible_text();
+        assert_eq!(lines[2].trim_end(), "", "newline nao desceu duas linhas");
+    }
+
+    /// backspace apaga o ultimo caractere (e nao faz nada no canto 0,0).
+    pub(crate) fn backspace_erases() {
+        clear();
+        for _ in 0..3 {
+            print(b'x');
+        }
+        let lines = visible_text();
+        assert_eq!(lines[0].trim_end(), "xxx");
+
+        backspace();
+        let lines = visible_text();
+        assert_eq!(lines[0].trim_end(), "xx", "backspace nao apagou");
+        assert_eq!(lines[0].as_bytes()[2], b' ', "posicao apagada nao ficou em branco");
+
+        // dois backspaces de uma vez, e um no canto (nao pode panicular)
+        backspace();
+        backspace();
+        backspace();
+        clear();
+    }
+}
+
 macro_rules! print {
-    ($($arg:tt)*) => ($crate::vga_buffer::_print(format_args!($($arg)*)));
+    ($($arg:tt)*) => ($crate::log::to_vga(format_args!($($arg)*)));
 }
 
 macro_rules! println {

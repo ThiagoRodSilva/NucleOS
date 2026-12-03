@@ -1,11 +1,11 @@
-//! Escalonador round-robin com prioridades e preempção pelo timer (PIT IRQ0).
+//! Escalonador round-robin com preempção pelo timer (PIT IRQ0).
 //! Um tick = 10 ms; QUANTUM de 1 tick troca a tarefa a cada 10 ms.
 //!
 //! shortcut: sem SMP, então a fila é única e a troca acontece dentro da IRQ
 //! (o quadro interrompido fica na pilha da tarefa e o iretq o devolve).
 
 use crate::arch::gdt;
-use crate::arch::{irq_restore, irq_save};
+use crate::arch::{irq_restore, irq_save, without_interrupts};
 use crate::interrupts;
 use crate::mm::paging;
 use crate::mm::pmm;
@@ -82,7 +82,6 @@ pub fn init() {
     t.tasks[0] = Task {
         used: true,
         state: TaskState::Running,
-        priority: 1,
         is_user: false,
         context: 0, // preenchido na primeira troca
         kstack: 0,
@@ -97,7 +96,7 @@ pub fn init() {
 }
 
 /// Cria uma tarefa de kernel que começa em `f(arg)`.
-pub fn spawn(f: KernelEntry, arg: *mut (), priority: u8) -> Option<u32> {
+pub fn spawn(f: KernelEntry, arg: *mut ()) -> Option<u32> {
     let kstack = pmm::alloc_contiguous(KERNEL_STACK_PAGES)?;
     // seguranca: nunca devolver a pilha que esta em uso
     let ctx = unsafe {
@@ -112,7 +111,6 @@ pub fn spawn(f: KernelEntry, arg: *mut (), priority: u8) -> Option<u32> {
     let pid = insert(Task {
         used: true,
         state: TaskState::Ready,
-        priority,
         is_user: false,
         context: ctx,
         kstack,
@@ -127,7 +125,7 @@ pub fn spawn(f: KernelEntry, arg: *mut (), priority: u8) -> Option<u32> {
 
 /// Cria um processo ring 3 com espaço de endereços próprio e pilha de usuario
 /// mapeada. Retorna o PID.
-pub fn spawn_user(entry_rip: u64, space: paging::AddressSpace, priority: u8) -> Option<u32> {
+pub fn spawn_user(entry_rip: u64, space: paging::AddressSpace) -> Option<u32> {
     let kstack = pmm::alloc_contiguous(KERNEL_STACK_PAGES)?;
     let ctx = unsafe {
         crate::proc::task::build_context(
@@ -141,7 +139,6 @@ pub fn spawn_user(entry_rip: u64, space: paging::AddressSpace, priority: u8) -> 
     let pid = insert(Task {
         used: true,
         state: TaskState::Ready,
-        priority,
         is_user: true,
         context: ctx,
         kstack,
@@ -157,7 +154,15 @@ pub fn spawn_user(entry_rip: u64, space: paging::AddressSpace, priority: u8) -> 
 
 fn insert(mut task: Task) -> Option<u32> {
     let mut t = tasks();
-    let slot = t.tasks.iter().position(|x| !x.used)?;
+    let slot = t.tasks.iter().position(|x| !x.used);
+    let Some(slot) = slot else {
+        // tabela cheia: devolve a pilha que tinha sido alocada para a tarefa
+        drop(t);
+        for i in 0..task.kstack_pages as u64 {
+            pmm::free_frame(task.kstack + i * 4096);
+        }
+        return None;
+    };
     task.pid = t.next_pid;
     t.next_pid += 1;
     t.tasks[slot] = task;
@@ -169,10 +174,20 @@ fn insert(mut task: Task) -> Option<u32> {
 pub fn run_user_program() -> Result<u32, &'static str> {
     let bytes = crate::image::user_program().ok_or("sem programa de usuario na imagem")?;
     let space = paging::AddressSpace::new().ok_or("sem memoria para o address space")?;
-    let prog = crate::proc::elf::load(&bytes, &space).ok_or("ELF invalido")?;
-    crate::proc::elf::map_user_stack(&space, crate::proc::task::USER_STACK_TOP, USER_STACK_PAGES)
-        .ok_or("sem memoria para a pilha de usuario")?;
-    spawn_user(prog.entry, space, 1).ok_or("tabela de tarefas cheia")
+    let prog = match crate::proc::elf::load(&bytes, &space) {
+        Some(p) => p,
+        None => {
+            space.destroy();
+            return Err("ELF invalido");
+        }
+    };
+    if crate::proc::elf::map_user_stack(&space, crate::proc::task::USER_STACK_TOP, USER_STACK_PAGES)
+        .is_none()
+    {
+        space.destroy();
+        return Err("sem memoria para a pilha de usuario");
+    }
+    spawn_user(prog.entry, space).ok_or("tabela de tarefas cheia")
 }
 
 /// proxima tarefa pronta depois de `from` (round-robin circular)
@@ -273,7 +288,9 @@ pub fn sleep_ms(ms: u64) {
     }
     let now = interrupts::ticks();
     LAST_SWITCH.store(now, Ordering::Relaxed);
-    switch_now();
+    // com interrupcao desligada: sem isso um timer entre soltar o lock e o
+    // switch_now trocaria a tarefa, e a thread trocaria de novo ao voltar
+    without_interrupts(|| switch_now());
 }
 
 /// Encerra a tarefa atual: libera memória e passa a outra.
@@ -364,10 +381,9 @@ pub fn list_lines() -> alloc::vec::Vec<alloc::string::String> {
             continue;
         }
         out.push(alloc::format!(
-            "  {i:>2} pid={} {} prio={} {}",
+            "  {i:>2} pid={} {} {}",
             task.pid,
             task.state.name(),
-            task.priority,
             if task.is_user { "usuario" } else { "kernel" }
         ));
     }

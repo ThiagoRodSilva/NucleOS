@@ -180,7 +180,7 @@ pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
 
-/// Lê CR2 (endereço que causou o page fault).
+/// LÃª CR2 (endereÃ§o que causou o page fault).
 pub fn read_cr2() -> u64 {
     let value: u64;
     unsafe {
@@ -212,8 +212,9 @@ fn pic_init() {
     // ICW4: modo 8086
     outb(0x21, 0x01);
     outb(0xA1, 0x01);
-    // OCW1: mascaras — libera IRQ0 (timer) e IRQ1 (teclado) no master
-    outb(0x21, 0xFC);
+    // OCW1: mascaras â€” libera IRQ0 (timer), IRQ1 (teclado) e IRQ4 (serial) no
+    // master (a serial so era lida por polling e perdia chars alÃ©m do FIFO)
+    outb(0x21, 0xEC);
     outb(0xA1, 0xFF);
 }
 
@@ -263,6 +264,8 @@ pub fn init() {
         serial_println!("K2 idt ok");
         pic_init();
         serial_println!("K3 pic ok");
+        crate::serial::enable_rx_interrupt();
+        serial_println!("K3c serial rx irq ok");
         pit_init();
         asm!("sti", options(nostack, preserves_flags));
         serial_println!("K3b sti ok");
@@ -286,6 +289,12 @@ pub extern "C" fn interrupt_handler(frame: *mut TrapFrame, vector: u64, error: u
             pic_eoi(vector);
             handle_scancode(scancode);
         }
+        0x24 => {
+            // serial (COM1 = IRQ4): le o byte e trata como o teclado
+            let byte = inb(0x3F8);
+            pic_eoi(vector);
+            crate::shell::handle_byte(byte);
+        }
         0x80 => {
             // porta de syscall: int 0x80 com DPL 3
             crate::proc::syscall::dispatch(unsafe { &mut *frame });
@@ -302,8 +311,8 @@ pub extern "C" fn interrupt_handler(frame: *mut TrapFrame, vector: u64, error: u
 fn panic_exception(frame: *mut TrapFrame, vector: u64, error: u64) {
     let f = unsafe { &*frame };
     let cr2 = read_cr2();
-    // so serial: o lock do VGA pode estar com o codigo interrompido (deadlock)
-    serial_println!(
+    // nivel Erro: fica filtravel no `log erro` e vai para o disco no flush
+    log_erro!(
         "EXCECAO {vector} cod={error:#x} CR2={cr2:#x} RIP={rip:#x} CS={cs:#x} RFLAGS={fl:#x} RSP={rsp:#x} SS={ss:#x}",
         rip = f.rip,
         cs = f.cs,
@@ -311,7 +320,7 @@ fn panic_exception(frame: *mut TrapFrame, vector: u64, error: u64) {
         rsp = f.rsp,
         ss = f.ss
     );
-    serial_println!(
+    log_erro!(
         "RAX={a:#x} RBX={b:#x} RCX={c:#x} RDX={d:#x} RSI={si:#x} RDI={di:#x} RBP={bp:#x} R8={r8:#x} R9={r9:#x} R10={ra:#x} R11={rb:#x} R12={rc:#x} R13={rd:#x} R14={re:#x} R15={rf:#x}",
         a = f.rax,
         b = f.rbx,
@@ -329,6 +338,25 @@ fn panic_exception(frame: *mut TrapFrame, vector: u64, error: u64) {
         re = f.r14,
         rf = f.r15
     );
+
+    // rabo do log: o que o kernel estava fazendo antes da falha. Byte cru
+    // (sem passar pelo println!, que gravaria o dump dentro do proprio log).
+    // 2 KiB comportam as ~15 linhas mais recentes (o snapshot comeca pela mais
+    // nova, então o que cabe eh justamente o fim da historia).
+    let mut buf = [0u8; 2048];
+    let n = crate::log::snapshot(None, &mut buf);
+    for &b in &buf[..n] {
+        crate::serial::_print_raw_byte(b);
+    }
+
+    // persiste: depois do reboot, `log` mostra tudo isso
+    crate::log::flush();
+    // ring 3: a falta de pagina EH do processo, nao da maquina â€” morre ele e
+    // outra tarefa assume (o resto do kernel segue vivo)
+    if f.cs & 3 == 3 {
+        serial_println!("K6 excecao {vector} em ring 3: encerrando o processo");
+        crate::proc::sched::exit_current();
+    }
     loop {
         unsafe {
             asm!("cli; hlt", options(nomem, nostack, preserves_flags));
@@ -434,4 +462,47 @@ fn ascii_for(code: u8, shift: bool) -> Option<u8> {
         return Some(c - 32);
     }
     Some(c)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn ascii_table() {
+        // letras: sem shift minusculas, com shift maiusculas
+        assert_eq!(super::ascii_for(0x1E, false), Some(b'a'));
+        assert_eq!(super::ascii_for(0x1E, true), Some(b'A'));
+        assert_eq!(super::ascii_for(0x30, true), Some(b'B')); // scancode de 'b'
+        // shift nao altera nao-letras
+        assert_eq!(super::ascii_for(0x27, true), Some(b';'));
+        assert_eq!(super::ascii_for(0x39, true), Some(b' '));
+        // break codes (soltou a tecla) e codigos sem mapa: None
+        assert_eq!(super::ascii_for(0x8E, false), None);
+        assert_eq!(super::ascii_for(0x00, false), None);
+        assert_eq!(super::ascii_for(0xFF, true), None);
+        // alguns fixos do mapa
+        assert_eq!(super::ascii_for(0x02, false), Some(b'1'));
+        assert_eq!(super::ascii_for(0x1C, false), None); // Enter: nao vira caractere aqui
+    }
+
+    pub(crate) fn idt_entry() {
+        let e = IdtEntry::new(0x1234_5678_9ABC, 3); // syscall: DPL 3
+        assert_eq!(e.offset_low, 0x9ABC);
+        assert_eq!(e.offset_mid, 0x5678);
+        assert_eq!(e.offset_high, 0x1234);
+        assert_eq!(e.selector, 0x08, "seletor de codigo do kernel");
+        assert_eq!(e.ist, 0);
+        // presente | interrupt gate | DPL 3
+        assert_eq!(e.flags, 0x80 | 0x0E | (3 << 5));
+
+        let e0 = IdtEntry::new(0, 0); // excecao: DPL 0
+        assert_eq!(e0.flags, 0x80 | 0x0E);
+        assert_eq!(e0.offset_high, 0);
+
+        // endereco apenas no meio: os outros campos ficam zerados
+        let e1 = IdtEntry::new(0x0000_0001_0002_0003, 0);
+        assert_eq!(e1.offset_low, 0x0003);
+        assert_eq!(e1.offset_mid, 0x0002);
+        assert_eq!(e1.offset_high, 0x0001);
+    }
 }

@@ -92,3 +92,13 @@ pub fn write_sector(lba: u32, buf: &[u8; 512]) -> Result<(), &'static str> {
     wait_not_bsy()?;
     Ok(())
 }
+
+/// Força a saída do cache do disco (FLUSH CACHE, 0xE7). Uma escrita só garante
+/// a transferência dos dados: sem o flush, desligar a máquina pode perder
+/// justamente os últimos setores — os do crash.
+pub fn flush_cache() -> Result<(), &'static str> {
+    wait_not_bsy()?;
+    outb(COMMAND, 0xE7);
+    wait_not_bsy()?;
+    Ok(())
+}

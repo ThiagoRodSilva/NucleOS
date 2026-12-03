@@ -16,8 +16,42 @@ pub const SYS_OPEN: u64 = 3;
 pub const SYS_READ: u64 = 4;
 pub const SYS_CLOSE: u64 = 5;
 
+/// O ponteiro do usuario aponta para memoria que existe e eh dele?
+/// Sem esta checagem um programa ring 3 passaria um endereco do kernel: as
+/// tabelas do processo copiam o mapa identity do kernel, entao o kernel
+/// copiaria/sob escreveria a propria memoria. Um endereco sem mapa, alem
+/// disso, provoca page fault DENTRO do handler — a maquina inteira trava.
+fn user_ptr_ok(ptr: u64, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let end = match ptr.checked_add(len as u64) {
+        Some(e) => e,
+        None => return false,
+    };
+    if ptr < paging::USER_BASE || end > crate::proc::task::USER_STACK_TOP {
+        return false;
+    }
+    let task = current_task();
+    if !task.space.is_ready() {
+        return false;
+    }
+    let mut page = ptr & !0xFFF;
+    while page < end {
+        match task.space.pte(page) {
+            Some(e) if e & (paging::PRESENT | paging::USER) == paging::PRESENT | paging::USER => {}
+            _ => return false,
+        }
+        page += 4096;
+    }
+    true
+}
+
 /// Copia `len` bytes do espaço de usuario para um buffer do kernel.
 unsafe fn copy_from_user(ptr: u64, len: usize) -> Option<alloc::vec::Vec<u8>> {
+    if !user_ptr_ok(ptr, len) {
+        return None;
+    }
     let mut buf = alloc::vec![0u8; len];
     let task = current_task();
     let old = paging::cr3();
@@ -35,6 +69,9 @@ unsafe fn copy_from_user(ptr: u64, len: usize) -> Option<alloc::vec::Vec<u8>> {
 
 /// Copia `buf` para o espaço de usuario (inverso de copy_from_user).
 unsafe fn copy_to_user(ptr: u64, buf: &[u8]) -> bool {
+    if !user_ptr_ok(ptr, buf.len()) {
+        return false;
+    }
     let task = current_task();
     let old = paging::cr3();
     let flags = irq_save();
@@ -51,6 +88,11 @@ unsafe fn copy_to_user(ptr: u64, buf: &[u8]) -> bool {
 
 /// String terminada em NUL no espaco de usuario (caminho de arquivo).
 unsafe fn path_from_user(ptr: u64) -> Option<alloc::string::String> {
+    // o caminho pode terminar antes dos 64 bytes, mas a copia precisa que a
+    // pagina inteira exista: sem isso um caminho no fim da pilha estouraria
+    if !user_ptr_ok(ptr, 64) {
+        return None;
+    }
     let raw = unsafe { copy_from_user(ptr, 64) }?;
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     alloc::string::String::from_utf8(raw[..end].to_vec()).ok()

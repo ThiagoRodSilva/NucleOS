@@ -104,7 +104,13 @@ if ($Initrd -and (Test-Path $Initrd)) {
 }
 PutU32 $hdr 16 $initrdSector
 PutU32 $hdr 20 $initrdSectors
-PutU32 $hdr 24 0
+
+# ---- regiao de log persistente (src/log.rs): 18 setores logo depois do
+# initrd. Zerada = magica invalida = "sem log anterior" no boot; o kernel
+# le/grava por ATA nos LBBA indicados por log_sector.
+$logSector = $initrdSector + $initrdSectors
+PutU32 $hdr 24 $logSector
+$logBytes = New-Object byte[] (18 * 512)
 
 [Array]::Copy($hdr, 0, $kernel, 512, $hdr.Length)
 
@@ -112,6 +118,7 @@ $parts = New-Object System.Collections.ArrayList
 [void]$parts.Add($kernel)
 if ($userSectors -gt 0) { [void]$parts.Add($userBytes) }
 if ($initrdSectors -gt 0) { [void]$parts.Add($initrdBytes) }
+[void]$parts.Add($logBytes)
 
 $size = 0
 foreach ($p in $parts) { $size += $p.Length }
@@ -124,3 +131,8 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Out) | Out-Null
 
 "imagem: $Out ($($img.Length) bytes, $([int]($img.Length/512)) setores)"
 "  kernel: $kernelSectors setores | usuario: setor $userSector, $userSectors setores | initrd: setor $initrdSector, $initrdSectors setores"
+
+# ---- caminho UEFI: loader com o kernel embutido + volume FAT (tools/make-esp.ps1). A
+# imagem acima continua valendo para boot legado (BIOS/MBR); o UEFI nao roda setor
+# de boot, precisa do BOOTX64.EFI num volume FAT.
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\make-esp.ps1"

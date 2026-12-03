@@ -32,12 +32,10 @@ pub fn scan() -> usize {
                 continue;
             }
             for function in 0..8u8 {
-                if function > 0 {
-                    if config_read32(bus, device, function, 0) & 0xFFFF == 0xFFFF {
-                        continue;
-                    }
-                }
                 let word0 = config_read32(bus, device, function, 0);
+                if function > 0 && word0 & 0xFFFF == 0xFFFF {
+                    continue;
+                }
                 let word2 = config_read32(bus, device, function, 8);
                 let vendor = word0 & 0xFFFF;
                 let id = word0 >> 16;

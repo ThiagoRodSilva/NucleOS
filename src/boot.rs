@@ -21,6 +21,10 @@ core::arch::global_asm!(
 _start:
     cli
     cld
+    # a BIOS entrega o drive de boot em DL: salvar ANTES do init da serial,
+    # que usa DX. Com DL fixo em 0x80, um boot de pendrive numa maquina com
+    # disco interno leria o kernel do disco errado
+    mov %dl, boot_drive
     xor %ax, %ax
     mov %ax, %ds
     mov %ax, %es
@@ -107,8 +111,8 @@ _start:
     mov %eax, dap_lba
     movl $0, dap_lba_high
 
-    # a BIOS nao informa o drive em DL: 0x80 = primeiro disco
-    mov $0x80, %dl
+    # drive de boot (o que a BIOS entregou), nao 0x80 fixo
+    mov boot_drive, %dl
     mov $0x42, %ah          # INT 13h: extended read (LBA)
     mov $dap, %si
     int $0x13
@@ -144,6 +148,7 @@ _start:
 
 read_lba:  .long 0
 read_dest: .long 0
+boot_drive: .byte 0
 
 dap:
 dap_size:     .byte 16
@@ -166,6 +171,82 @@ boot_gdt_end:
 
     .org 510
     .byte 0x55, 0xAA        # assinatura de boot
+
+# ====== entrada UEFI: 64-bit (long mode ja ativo, paginacao da EFI) ======
+# Primeira secao de .text, ligada em 0x8000 (ver boot.ld): o loader EFI
+# (boot-efi/) chama esse endereco fixo depois de copiar a imagem para
+# 0x7C00 e de ExitBootServices. Recebe tudo pronto em memoria, nao usa
+# chamada alguma da EFI depois daqui.
+.section .text.uefi_entry,"ax"
+.globl uefi_entry
+uefi_entry:
+    .code64
+    cli
+    cld
+
+    # marca serial: 'U' = entrou por UEFI (o caminho BIOS marca B/E/Z/L)
+    mov $0x3F8, %edx
+    mov $0x55, %al
+    out %al, %dx
+
+    # zera o .bss (64-bit): os Mutex/Atomic do kernel dependem disso
+    mov $__bss_start, %rdi
+    mov $__bss_end, %rcx
+    sub %rdi, %rcx
+    shr $3, %rcx           # bytes -> quadwords
+    xor %eax, %eax
+    rep stosq
+
+    # tabelas de pagina: identity map dos primeiros 1 GiB (2 MiB paginas)
+    mov $pd, %rdi
+    xor %ecx, %ecx
+    xor %ebx, %ebx
+1:  cmp $512, %ecx
+    je 2f
+    mov %ebx, %eax
+    or $0x83, %eax
+    mov %eax, (%rdi)
+    add $8, %rdi
+    add $0x200000, %ebx
+    inc %ecx
+    jmp 1b
+2:
+    mov $pd, %rax
+    or $3, %rax
+    mov $pdpt, %rdi
+    mov %rax, (%rdi)
+
+    mov $pdpt, %rax
+    or $3, %rax
+    mov $pml4, %rdi
+    mov %rax, (%rdi)
+
+    # GDT do kernel (64-bit) + CS do kernel: push selector + push endereco +
+    # far return equivale ao ljmp (a sintaxe AT&T de ljmp nao agrada o
+    # assembler inline em 64-bit)
+    lgdt gdt64_ptr
+    pushq $0x08
+    pushq $.Luefi
+    lretq
+
+.Luefi:
+    mov $0x10, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %fs
+    mov %ax, %gs
+    mov %ax, %ss
+
+    # pilha do kernel (em .bss, memoria baixa, identidade sob a EFI)
+    lea stack_top(%rip), %rsp
+    xor %ebp, %ebp
+
+    # nossas tabelas de pagina: so agora o RSP ja nao depende mais das
+    # tabelas da EFI (que cobrem memoria alta)
+    mov $pml4, %rax
+    mov %rax, %cr3
+
+    call kernel_main
 
 # ================= kernel: entrada 32-bit em 0x10000 =================
 .section .text.entry,"ax"

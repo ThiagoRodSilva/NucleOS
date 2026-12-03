@@ -8,5 +8,10 @@ rustflags = [
     "-C", "link-arg=-Tboot.ld",
     "-C", "link-arg=--oformat=binary",
 ]
-# cargo run -> qemu-system-x86_64 -hda <imagem raw gerada pelo build>
-runner = "qemu-system-x86_64 -hda"
+# cargo test -> runner dentro do QEMU (tools/qemu-test.ps1)
+# cargo run  -> mesmo runner; sem o marcador da suite ele boota o binario
+#               direto, como o antigo "qemu-system-x86_64 -hda <bin>"
+runner = "powershell -NoProfile -ExecutionPolicy Bypass tools/qemu-test.ps1"
+
+# o alvo x86_64-unknown-uefi (loader em boot-efi/) ja sai /subsystem:efi_application
+# e /entry:efi_main do rustc — nenhum flag extra de link necessario

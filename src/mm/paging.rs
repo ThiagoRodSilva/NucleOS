@@ -1,6 +1,6 @@
-//! Paginação 4 KiB no x86-64: cada processo tem seu PML4. O kernel continua
-//! identity-mapped nos primeiros 1 GiB (herança do boot) e esse mapeamento eh
-//! copiado para todo endereço de processo novo.
+//! PaginaÃ§Ã£o 4 KiB no x86-64: cada processo tem seu PML4. O kernel continua
+//! identity-mapped nos primeiros 1 GiB (heranÃ§a do boot) e esse mapeamento eh
+//! copiado para todo endereÃ§o de processo novo.
 
 use crate::mm::pmm;
 use core::arch::asm;
@@ -34,7 +34,7 @@ pub fn cr3() -> u64 {
 }
 
 /// CR3 do kernel: o PML4 identity-mapped que o setor de boot montou. Tarefas de
-/// kernel rodam neste mapa — sem ele o CR3 ficaria apontando para as tabelas do
+/// kernel rodam neste mapa â€” sem ele o CR3 ficaria apontando para as tabelas do
 /// ultimo processo de usuario (que saem da memoria quando ele morre).
 pub fn kernel_cr3() -> u64 {
     kernel_pml4_phys()
@@ -67,7 +67,7 @@ impl AddressSpace {
         self.pml4
     }
 
-    /// Novo espaço: PML4 zerado + copia do mapa do kernel.
+    /// Novo espaÃ§o: PML4 zerado + copia do mapa do kernel.
     pub fn new() -> Option<Self> {
         let frame = pmm::alloc_frame()?;
         unsafe {
@@ -80,6 +80,16 @@ impl AddressSpace {
             core::ptr::copy_nonoverlapping(src, dst, pmm::FRAME_SIZE);
         }
         Some(AddressSpace { pml4: frame })
+    }
+
+    /// Entrada da tabela de paginas do ultimo nivel (com flags), ou None se o
+    /// virtual nao estiver mapeado. Le por endereco fisico: nao depende do CR3.
+    pub fn pte(&self, virt: u64) -> Option<u64> {
+        // tres niveis de tabela + a folha: pml4 -> pdpt -> pd -> pt
+        let e1 = read_entry(self.pml4, (virt >> 39) as usize & 0x1FF)?;
+        let e2 = read_entry(e1, (virt >> 30) as usize & 0x1FF)?;
+        let pt = read_entry(e2, (virt >> 21) as usize & 0x1FF)?;
+        Some(*table_entry_mut(pt, (virt >> 12) as usize & 0x1FF))
     }
 
     pub fn map(&self, virt: u64, phys: u64, flags: u64) -> Option<()> {
@@ -124,6 +134,15 @@ fn table_entry_mut(table_phys: u64, index: usize) -> &'static mut u64 {
     unsafe { &mut *((table_phys + (index * 8) as u64) as *mut u64) }
 }
 
+/// Endereco fisico da tabela do nivel seguinte (None se ausente).
+fn read_entry(table_phys: u64, index: usize) -> Option<u64> {
+    let entry = table_entry_mut(table_phys, index);
+    if *entry & PRESENT == 0 {
+        return None;
+    }
+    Some(*entry & 0x000F_FFFF_FFFF_F000)
+}
+
 /// Cria (ou devolve) a tabela do nivel seguinte com as flags pedidas.
 fn ensure_table(parent_phys: u64, index: usize, flags: u64) -> Option<u64> {
     let entry = table_entry_mut(parent_phys, index);
@@ -155,4 +174,45 @@ fn free_table_recursive(table_phys: u64, level: u64) {
         }
     }
     pmm::free_frame(table_phys);
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn roundtrip() {
+        assert!(!AddressSpace::empty().is_ready());
+
+        let space = AddressSpace::new().expect("address space");
+        assert!(space.is_ready());
+        assert!(
+            space.phys() % pmm::FRAME_SIZE as u64 == 0,
+            "PML4 nao alinhado em pagina"
+        );
+
+        let phys = crate::mm::pmm::alloc_frame().expect("quadro para a pagina");
+        let virt = USER_BASE + 0x0010_0000; // pagina dentro da area de usuario
+
+        // sem mapa nao existe entrada
+        assert!(space.pte(virt).is_none(), "pagina nao mapeada apareceu");
+
+        space
+            .map(virt, phys, PRESENT | WRITABLE | USER)
+            .expect("map");
+
+        let pte = space.pte(virt).expect("pagina mapeada nao encontrada");
+        assert_eq!(
+            pte & 0x000F_FFFF_FFFF_F000,
+            phys & 0x000F_FFFF_FFFF_F000,
+            "pte aponta para outro fisico"
+        );
+        assert!(pte & PRESENT != 0, "pte sem presente");
+        assert!(pte & WRITABLE != 0, "pte sem escrita");
+        assert!(pte & USER != 0, "flag de usuario nao chegou na folha");
+
+        // o mapa do kernel (identity) foi herdado pelo espaco novo
+        assert!(space.pte(0x1000).is_some(), "mapa do kernel nao foi copiado");
+
+        space.destroy(); // libera tabelas intermediarias e a pagina
+    }
 }

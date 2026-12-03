@@ -37,6 +37,14 @@ foreach ($cmd in ($Commands.Split(",") | Where-Object { $_ -ne "" })) {
 }
 if ($Seconds -gt 3) { Start-Sleep -Seconds ($Seconds - 3) }
 
+# persiste o log da sessao antes de encerrar (maquina travada: melhor esforco)
+try { $p.StandardInput.WriteLine("log flush"); $p.StandardInput.Flush(); Start-Sleep -Seconds 2 } catch {}
+
 try { if (-not $p.HasExited) { $p.Kill() } } catch {}
 try { $task.Wait(2000) | Out-Null } catch {}
-[System.Text.Encoding]::ASCII.GetString($out.ToArray())
+$serial = [System.Text.Encoding]::ASCII.GetString($out.ToArray())
+# serial cru + log persistido: os dois arquivos para depurar no host
+[System.IO.File]::WriteAllText("$root\build\serial-run.log", $serial)
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$root\tools\log-export.ps1" `
+    -Image "$root\build\os.img" -Out "$root\build\run.log"
+$serial

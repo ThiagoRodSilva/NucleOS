@@ -1,13 +1,15 @@
 //! Gerenciador de quadros fisicos: bitmap sobre o mapa E820 capturado pelo setor
 //! de boot. Um bit por pagina de 4 KiB.
 //!
-//! Alocação sempre a partir do fim do .bss do kernel: nada abaixo disso (setor
+//! AlocaÃ§Ã£o sempre a partir do fim do .bss do kernel: nada abaixo disso (setor
 //! de boot, buffer do E820, paginas do kernel) pode ser entregue.
 
+use crate::arch::without_interrupts;
 use spin::Mutex;
 
-/// 512 MiB de RAM endereçavel paginavel → 131072 bits → 16 KiB de bitmap.
-/// shortcut: teto de 128 MiB de RAM real; passar disso exige bitmap maior.
+/// 512 MiB de RAM endereÃ§avel paginavel â†’ 131072 bits â†’ 16 KiB de bitmap.
+/// shortcut: teto de 512 MiB de RAM real (o QEMU roda com -m 512M); passar
+/// disso exige bitmap maior.
 pub const MAX_RAM: usize = 512 * 1024 * 1024;
 pub const FRAME_SIZE: usize = 4096;
 const FRAMES: usize = MAX_RAM / FRAME_SIZE;
@@ -43,7 +45,7 @@ pub fn entry_count() -> u16 {
 
 static BITMAP: Mutex<[u8; BITMAP_BYTES]> = Mutex::new([0; BITMAP_BYTES]);
 
-// primeira pagina entregável: logo acima do fim do .bss do kernel
+// primeira pagina entregÃ¡vel: logo acima do fim do .bss do kernel
 unsafe extern "C" {
     static __bss_end: core::ffi::c_void;
 }
@@ -59,9 +61,12 @@ fn frame_index(addr: u64) -> usize {
 }
 
 /// Marca como livres as regioes usaveis do E820 e devolve quantas paginas ficaram
-/// disponiveis para alocação.
+/// disponiveis para alocaÃ§Ã£o.
 pub fn init() -> usize {
     let count = entry_count();
+    // com interrupcao desligada: o lock do bitmap nao sobrevive a uma troca de
+    // tarefa (a tarefa que entraria alocaria e giraria para sempre)
+    without_interrupts(|| {
     let mut free = 0usize;
     {
         let mut bitmap = BITMAP.lock();
@@ -91,9 +96,11 @@ pub fn init() -> usize {
         }
     }
     free
+    })
 }
 
 pub fn free_frames() -> usize {
+    without_interrupts(|| {
     let bitmap = BITMAP.lock();
     let mut free = 0;
     for (byte_idx, byte) in bitmap.iter().enumerate() {
@@ -108,6 +115,7 @@ pub fn free_frames() -> usize {
         }
     }
     free
+    })
 }
 
 /// Uma pagina fisica livre.
@@ -117,6 +125,7 @@ pub fn alloc_frame() -> Option<u64> {
 
 /// `count` paginas fisicas contiguas (necessario para o heap alocado inteiro).
 pub fn alloc_contiguous(count: usize) -> Option<u64> {
+    without_interrupts(|| {
     let min = first_allowed_frame();
     let mut bitmap = BITMAP.lock();
     let mut run = 0usize;
@@ -139,14 +148,17 @@ pub fn alloc_contiguous(count: usize) -> Option<u64> {
         }
     }
     None
+    })
 }
 
 pub fn free_frame(addr: u64) {
+    without_interrupts(|| {
     let idx = frame_index(addr);
     let mut bitmap = BITMAP.lock();
     if idx < FRAMES {
         bitmap[idx / 8] &= !(1 << (idx % 8));
     }
+    })
 }
 
 /// Usado apenas no diagnostico: quantos bytes de RAM o E820 reportou como usaveis.
@@ -160,4 +172,41 @@ pub fn usable_bytes() -> u64 {
         }
     }
     total
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn frame_index_edges() {
+        assert_eq!(super::frame_index(0), 0);
+        assert_eq!(super::frame_index(FRAME_SIZE as u64 - 1), 0);
+        assert_eq!(super::frame_index(FRAME_SIZE as u64), 1);
+        assert_eq!(super::frame_index(4096 * 100), 100);
+        assert_eq!(super::frame_index(MAX_RAM as u64), FRAMES);
+    }
+
+    /// O bitmap so entrega pagina do kernel se alguem pedir e devolve tudo que
+    /// tira. Roda depois de pmm::init() (o runner faz isso antes dos testes).
+    pub(crate) fn bitmap() {
+        let before = free_frames();
+        let a = alloc_frame().expect("quadro livre");
+        assert!(a % FRAME_SIZE as u64 == 0, "quadro nao alinhado em pagina");
+        assert!(
+            frame_index(a) >= first_allowed_frame(),
+            "entregou pagina do kernel/boot"
+        );
+        assert_eq!(free_frames() + 1, before, "alloc nao marcou o bit");
+        free_frame(a);
+        assert_eq!(free_frames(), before, "free nao devolveu a pagina");
+
+        // contiguos: 4 paginas em sequencia, todas marcadas
+        let c = alloc_contiguous(4).expect("4 quadros contiguos");
+        assert!(c % FRAME_SIZE as u64 == 0, "inicio nao alinhado");
+        assert_eq!(free_frames() + 4, before, "run contiguo nao marcou 4 bits");
+        for i in 0..4u64 {
+            free_frame(c + i * FRAME_SIZE as u64);
+        }
+        assert_eq!(free_frames(), before, "run contiguo nao foi liberado");
+    }
 }

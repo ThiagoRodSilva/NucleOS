@@ -65,6 +65,30 @@ falhou:
     mov     rdx, msgerrolen
     int     0x80
 
+; ---- prova da validacao de ponteiro ----
+    ; read com endereco FORA da area do usuario: o kernel tem que recusar
+    ; (devolver -1) em vez de copiar memoria do kernel
+    mov     rax, 4          ; read
+    mov     rdi, 3          ; fd arbitrario: o ponteiro falha primeiro
+    mov     rsi, 0x10       ; abaixo de USER_BASE
+    mov     rdx, 8
+    int     0x80
+    cmp     rax, -1
+    jne     validacao_ruim
+    mov     rax, 1
+    mov     rdi, 1
+    lea     rsi, [msgval]
+    mov     rdx, msgvallen
+    int     0x80
+    jmp     fim
+
+validacao_ruim:
+    mov     rax, 1
+    mov     rdi, 1
+    lea     rsi, [msgbad]
+    mov     rdx, msgbadlen
+    int     0x80
+
 fim:
     ; exit(0)
     mov     rax, 0
@@ -82,4 +106,8 @@ msg2len equ     $ - msg2
 msgerro:db      "nao consegui abrir o arquivo", 10
 msgerrolen equ  $ - msgerro
 caminho:db      "/bemvindo.txt", 0
+msgval: db      "ponteiro ruim recusado (ok)", 10
+msgvallen equ   $ - msgval
+msgbad: db      "VALIDACAO FALHOU: kernel aceitou ponteiro invalido", 10
+msgbadlen equ   $ - msgbad
 buf:    resb    64

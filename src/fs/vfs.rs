@@ -23,6 +23,9 @@ struct Handle {
 }
 
 static FILES: Mutex<Vec<File>> = Mutex::new(Vec::new());
+/// shortcut: descritores sao GLOBAIS (nao por processo) â€” com dois programas
+/// de usuario ao mesmo tempo um close afeta o outro. Quando houver userland
+/// simultaneo, HANDLES entra no Task.
 static HANDLES: Mutex<Vec<Option<Handle>>> = Mutex::new(Vec::new());
 
 /// Monta um arquivo na arvore.
@@ -100,5 +103,60 @@ pub fn close(fd: u32) {
     let mut handles = HANDLES.lock();
     if let Some(slot) = handles.get_mut(fd as usize) {
         *slot = None;
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Roundtrip completo da API. Tudo em um unico teste: FILES/HANDLES sao
+    /// globais e outros testes montariam arquivos por cima.
+    pub(crate) fn roundtrip() {
+        // ---- mount / lookup / read_all ----
+        mount(File { path: "/t.txt".into(), data: b"abcdef".to_vec(), writable: true });
+        mount(File { path: "/ro.txt".into(), data: b"soleitura".to_vec(), writable: false });
+        assert_eq!(read_all("/t.txt").unwrap(), b"abcdef");
+        assert_eq!(read_all("/naoexiste"), None);
+        assert!(lookup("/t.txt").is_some());
+        assert!(lookup("/naoexiste").is_none());
+
+        // ---- somente leitura: abrir para escrita recusa ----
+        let ro = open("/ro.txt", FLAG_WRITE);
+        assert!(ro.is_none(), "arquivo de initrd aceitou abertura para escrita");
+        let ro = open("/ro.txt", 0).expect("abrir para leitura");
+
+        // ---- leitura parcial: o cursor anda ----
+        let fd = open("/t.txt", 0).expect("abrir /t.txt");
+        let mut buf = [0u8; 3];
+        assert_eq!(read(fd, &mut buf), Some(3));
+        assert_eq!(&buf, b"abc");
+        let mut buf = [0u8; 10];
+        assert_eq!(read(fd, &mut buf), Some(3), "deveria devolver o resto");
+        assert_eq!(&buf[..3], b"def");
+        assert_eq!(read(fd, &mut buf), Some(0), "leitura no fim do arquivo");
+
+        // ---- escrita estende o arquivo, no cursor do descritor ----
+        // cada descritor tem seu cursor: `fd` ja consumiu os 6 bytes, entao
+        // escrever continua no fim (e o arquivo cresce)
+        assert_eq!(write(fd, b"gh"), Some(2));
+        assert_eq!(read_all("/t.txt").unwrap(), b"abcdefgh");
+        assert_eq!(read(fd, &mut buf), Some(0), "cursor no fim apos escrever");
+
+        // ---- escrita sem permissao / descritor invalido ----
+        let wfd = open("/t.txt", FLAG_WRITE).expect("abrir /t.txt para escrita");
+        assert_eq!(read(wfd, &mut buf), Some(8), "outro descritor nao ve a extensao");
+        assert_eq!(write(ro, b"x"), None, "escreveu em arquivo somente leitura");
+        assert_eq!(read(999, &mut buf), None);
+        assert_eq!(write(999, b"x"), None);
+        close(999); // nao pode panicular
+
+        // ---- close libera a vaga: o proximo open reusa o mesmo descritor ----
+        close(wfd);
+        let again = open("/t.txt", FLAG_WRITE).expect("reabrir /t.txt");
+        assert_eq!(again, wfd, "descritor nao foi reutilizado");
+        close(again);
+        close(fd);
+        close(ro);
     }
 }
