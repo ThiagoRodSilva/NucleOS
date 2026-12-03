@@ -6,7 +6,9 @@ SECTIONS {
 
     # 1 setor de folga apos o setor de boot: o cabecalho da imagem mora em 0x7E00
     . = 0x8000;
-    .text   : { KEEP(*(.text.entry)) KEEP(*(.text)) }
+    # atendendo a ordem exigida pelo loader EFI (boot-efi/): a entrada
+    # primeiro, assim o endereço 0x8000 é sempre uefi_entry
+    .text   : { KEEP(*(.text.uefi_entry)) KEEP(*(.text.entry)) KEEP(*(.text)) }
     .rodata : { *(.rodata .rodata.*) }
     .data   : { *(.data .data.*) *(.got .got.*) }
 

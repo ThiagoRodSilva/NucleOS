@@ -52,7 +52,7 @@ pub fn _print_raw_byte(byte: u8) {
 }
 
 macro_rules! serial_print {
-    ($($arg:tt)*) => ($crate::serial::_print(format_args!($($arg)*)));
+    ($($arg:tt)*) => ($crate::log::to_serial(format_args!($($arg)*)));
 }
 
 macro_rules! serial_println {

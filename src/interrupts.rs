@@ -311,8 +311,8 @@ pub extern "C" fn interrupt_handler(frame: *mut TrapFrame, vector: u64, error: u
 fn panic_exception(frame: *mut TrapFrame, vector: u64, error: u64) {
     let f = unsafe { &*frame };
     let cr2 = read_cr2();
-    // so serial: o lock do VGA pode estar com o codigo interrompido (deadlock)
-    serial_println!(
+    // nivel Erro: fica filtravel no `log erro` e vai para o disco no flush
+    log_erro!(
         "EXCECAO {vector} cod={error:#x} CR2={cr2:#x} RIP={rip:#x} CS={cs:#x} RFLAGS={fl:#x} RSP={rsp:#x} SS={ss:#x}",
         rip = f.rip,
         cs = f.cs,
@@ -320,7 +320,7 @@ fn panic_exception(frame: *mut TrapFrame, vector: u64, error: u64) {
         rsp = f.rsp,
         ss = f.ss
     );
-    serial_println!(
+    log_erro!(
         "RAX={a:#x} RBX={b:#x} RCX={c:#x} RDX={d:#x} RSI={si:#x} RDI={di:#x} RBP={bp:#x} R8={r8:#x} R9={r9:#x} R10={ra:#x} R11={rb:#x} R12={rc:#x} R13={rd:#x} R14={re:#x} R15={rf:#x}",
         a = f.rax,
         b = f.rbx,
@@ -338,6 +338,19 @@ fn panic_exception(frame: *mut TrapFrame, vector: u64, error: u64) {
         re = f.r14,
         rf = f.r15
     );
+
+    // rabo do log: o que o kernel estava fazendo antes da falha. Byte cru
+    // (sem passar pelo println!, que gravaria o dump dentro do proprio log).
+    // 2 KiB comportam as ~15 linhas mais recentes (o snapshot comeca pela mais
+    // nova, então o que cabe eh justamente o fim da historia).
+    let mut buf = [0u8; 2048];
+    let n = crate::log::snapshot(None, &mut buf);
+    for &b in &buf[..n] {
+        crate::serial::_print_raw_byte(b);
+    }
+
+    // persiste: depois do reboot, `log` mostra tudo isso
+    crate::log::flush();
     // ring 3: a falta de pagina EH do processo, nao da maquina â€” morre ele e
     // outra tarefa assume (o resto do kernel segue vivo)
     if f.cs & 3 == 3 {

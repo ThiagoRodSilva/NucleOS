@@ -24,8 +24,10 @@ const HELP: &[(&str, &str)] = &[
     ("pci", "varre o PCI e lista os dispositivos"),
     ("tela", "joga a tela na serial (diagnostico remoto)"),
     ("ls", "arquivos montados (ramfs + initrd)"),
+    ("cd <dir>", "entra no diretorio (sem arg: mostra onde esta)"),
     ("cat <arquivo>", "mostra o conteudo do arquivo"),
     ("sector <lba>", "dump hexadecimal de um setor do disco"),
+    ("log [erro|flush]", "mostra o log (erro: so falhas; flush: grava no disco)"),
     ("run", "carrega o programa de usuario e roda em ring 3"),
     ("fault", "provoca um page fault (trava a maquina)"),
 ];
@@ -41,6 +43,65 @@ static INPUT: Mutex<Line> = Mutex::new(Line {
     len: 0,
 });
 static LINE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Diretorio atual do shell. A VFS eh plana (caminho -> arquivo), nao existe
+/// entidade "diretorio": o cd eh so um prefixo que o shell aplica nos
+/// caminhos relativos de ls/cat.
+static CWD: Mutex<String> = Mutex::new(String::new());
+
+/// Junta cwd + path (relativo) ou normaliza path (absoluto), removendo '.'
+/// e '..'. Funcao pura — o cwd entra por parametro para ser testavel.
+fn resolve(cwd: &str, path: &str) -> String {
+    let joined = if path.starts_with('/') {
+        String::from(path)
+    } else {
+        let mut s = String::from(cwd);
+        if !s.ends_with('/') {
+            s.push('/');
+        }
+        s.push_str(path);
+        s
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in joined.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop(); // '..' na raiz fica na raiz, como no Unix
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return String::from("/");
+    }
+    let mut out = String::new();
+    for p in parts {
+        out.push('/');
+        out.push_str(p);
+    }
+    out
+}
+
+/// Nome de um caminho montado visto de dentro do cwd (None se nao está sob
+/// ele). Raiz sempre vale.
+fn under_cwd<'a>(cwd: &str, path: &'a str) -> Option<&'a str> {
+    if cwd == "/" {
+        return path.strip_prefix('/').or(Some(path));
+    }
+    path.strip_prefix(cwd)?.strip_prefix('/')
+}
+
+/// Um "diretorio" existe se algum caminho montado comeca por ele + '/' — eh a
+/// unica nocao de diretorio que a VFS plana oferece.
+fn dir_exists(path: &str) -> bool {
+    if path == "/" {
+        return true;
+    }
+    let mut prefix = String::from(path);
+    prefix.push('/');
+    crate::fs::vfs::list().iter().any(|f| f.starts_with(&prefix))
+}
 
 /// chamado pelo handler de teclado em cada caractere imprimivel
 pub fn push_char(c: u8) {
@@ -81,7 +142,10 @@ pub fn handle_byte(c: u8) {
         }
         0x20..=0x7E => {
             vga_buffer::print(c);
-            serial_print!("{}", c as char);
+            // eco cru: se passasse pelo serial_print!, cada tecla viraria uma
+            // linha de log e o anel (64 linhas) encheria de caracteres soltos;
+            // o comando inteiro eh registrado uma vez, no Enter
+            crate::serial::_print_raw_byte(c);
             push_char(c);
         }
         _ => {}
@@ -111,6 +175,9 @@ pub fn run() -> ! {
                 }
             });
             let text = core::str::from_utf8(&line.buf[..line.len]).unwrap_or("");
+            // uma linha por comando: a serial e o log mostram o que foi
+            // digitado, sem o eco caractere a caractere
+            crate::log::to_serial(format_args!("os> {text}\n"));
             execute(text);
             print_prompt();
         }
@@ -124,6 +191,20 @@ fn print_prompt() {
     print!("os> ");
 }
 
+/// Imprime o log na tela, do mais novo para o mais antigo.
+/// Byte a byte de proposito: passar pelo println! gravaria o proprio log
+/// dentro do log (e a cada `log` o anel ficaria cheio de copia dele mesmo).
+fn dump_log(level: Option<crate::log::Level>) {
+    let mut buf = alloc::vec![0u8; 9 * 1024]; // 64 linhas x ~137 bytes
+    let n = match level {
+        Some(l) => crate::log::snapshot(Some(l), &mut buf),
+        None => crate::log::snapshot(None, &mut buf),
+    };
+    for &b in &buf[..n] {
+        vga_buffer::print(b);
+    }
+}
+
 pub(crate) fn execute(line: &str) {
     let mut parts = line.split_whitespace();
     match parts.next() {
@@ -135,6 +216,19 @@ pub(crate) fn execute(line: &str) {
             }
         }
         Some("clear") => vga_buffer::clear(),
+        Some("cd") => match parts.next() {
+            // sem argumento: mostra onde esta (evita um comando pwd so para
+            // isso)
+            None => println!("{}", CWD.lock()),
+            Some(dir) => {
+                let target = resolve(&CWD.lock(), dir);
+                if dir_exists(&target) {
+                    *CWD.lock() = target;
+                } else {
+                    println!("cd: diretorio nao encontrado: {dir}");
+                }
+            }
+        },
         Some("uptime") => {
             let s = interrupts::ticks() / interrupts::TICKS_PER_SEC as u64;
             println!("uptime: {s}s");
@@ -184,21 +278,31 @@ pub(crate) fn execute(line: &str) {
             println!("pci: {found} dispositivos");
         }
         Some("ls") => {
+            let cwd = CWD.lock().clone();
             let files = crate::fs::vfs::list();
-            println!("{} arquivos montados", files.len());
-            for path in files {
-                println!("  {path}");
+            let mut n = 0;
+            // so o que esta sob o cwd, e sem o prefixo: o cd precisa ter
+            // efeito visivel aqui
+            for path in &files {
+                if let Some(name) = under_cwd(&cwd, path) {
+                    n += 1;
+                    println!("  {name}");
+                }
             }
+            println!("{n} arquivos em {cwd}");
         }
         Some("cat") => match parts.next() {
-            Some(path) => match crate::fs::vfs::read_all(path) {
-                Some(data) => {
-                    // imprime como texto; bytes nao imprimiveis viram '.'
-                    let text = String::from_utf8_lossy(&data);
-                    println!("{text}");
+            Some(arg) => {
+                let path = resolve(&CWD.lock(), arg);
+                match crate::fs::vfs::read_all(&path) {
+                    Some(data) => {
+                        // imprime como texto; bytes nao imprimiveis viram '.'
+                        let text = String::from_utf8_lossy(&data);
+                        println!("{text}");
+                    }
+                    None => println!("arquivo nao encontrado: {path}"),
                 }
-                None => println!("arquivo nao encontrado: {path}"),
-            },
+            }
             None => println!("uso: cat <arquivo>"),
         },
         Some("run") => {
@@ -236,6 +340,34 @@ pub(crate) fn execute(line: &str) {
             }
             None => println!("uso: sector <lba>"),
         },
+        Some("log") => match parts.next() {
+            None => dump_log(None),
+            Some("erro") => dump_log(Some(crate::log::Level::Erro)),
+            Some("flush") => println!("log gravado: {} setores no disco", crate::log::flush()),
+            Some(_) => println!("uso: log [erro|flush]"),
+        },
         Some(other) => println!("comando desconhecido: {other}"),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::resolve;
+
+    pub(crate) fn path_resolve() {
+        // relativo cola no cwd
+        assert_eq!(resolve("/", "ola.txt"), "/ola.txt");
+        assert_eq!(resolve("/initrd", "ola.txt"), "/initrd/ola.txt");
+        assert_eq!(resolve("/a/b", "c"), "/a/b/c");
+        // absoluto ignora o cwd
+        assert_eq!(resolve("/a/b", "/x/y"), "/x/y");
+        // '.' desaparece, '..' sobe um nivel
+        assert_eq!(resolve("/a/b", "./c"), "/a/b/c");
+        assert_eq!(resolve("/a/b", "../c"), "/a/c");
+        // '..' acima da raiz faz clamping, como no Unix
+        assert_eq!(resolve("/", ".."), "/");
+        assert_eq!(resolve("/", "../x"), "/x");
+        // barras repetidas e barra final nao criam nivel vazio
+        assert_eq!(resolve("/", "//a//b/"), "/a/b");
     }
 }

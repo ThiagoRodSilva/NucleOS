@@ -200,7 +200,7 @@ pub(crate) mod tests {
 }
 
 macro_rules! print {
-    ($($arg:tt)*) => ($crate::vga_buffer::_print(format_args!($($arg)*)));
+    ($($arg:tt)*) => ($crate::log::to_vga(format_args!($($arg)*)));
 }
 
 macro_rules! println {

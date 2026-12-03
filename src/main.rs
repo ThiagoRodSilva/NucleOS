@@ -4,6 +4,8 @@
 extern crate alloc;
 
 #[macro_use]
+mod log;
+#[macro_use]
 mod serial;
 mod arch;
 #[macro_use]
@@ -23,6 +25,9 @@ mod tests;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_main() -> ! {
+    // log da sessao anterior (se o disco tiver a regiao): vem antes de qualquer
+    // linha nova, para o `log` mostrar o que aconteceu antes deste boot
+    log::restore();
     serial_println!("K0 kernel_main");
     // feature `test`: em vez do boot normal, roda a suite no QEMU e sai pelo
     // isa-debug-exit (tools/test.ps1 le o codigo de saida)
@@ -64,11 +69,14 @@ pub extern "C" fn kernel_main() -> ! {
 
     // duas tarefas de demonstracao: provam preempcao pelo timer
     // so serial: imprimir no VGA enterra o prompt do shell (a tela fica
-    // varrida a cada volta) e a preempcao ja fica visivel na serial
+    // varrida a cada volta). A cada 20 voltas: mais do que isso e o log
+    // (src/log.rs) fica cheio de spam e perde os eventos que importam.
     extern "C" fn tarefa_a(_: *mut ()) {
         let mut n = 0u64;
         loop {
-            serial_println!("[A] volta {n} (tick {})", interrupts::ticks());
+            if n % 20 == 0 {
+                serial_println!("[A] volta {n} (tick {})", interrupts::ticks());
+            }
             n += 1;
             proc::sched::sleep_ms(200);
         }
@@ -76,7 +84,9 @@ pub extern "C" fn kernel_main() -> ! {
     extern "C" fn tarefa_b(_: *mut ()) {
         let mut n = 0u64;
         loop {
-            serial_println!("[B] volta {n} (tick {})", interrupts::ticks());
+            if n % 20 == 0 {
+                serial_println!("[B] volta {n} (tick {})", interrupts::ticks());
+            }
             n += 1;
             proc::sched::sleep_ms(350);
         }
@@ -91,15 +101,22 @@ pub extern "C" fn kernel_main() -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    // so serial: o lock do VGA pode estar com o codigo que paniculou (travaria)
-    serial_println!("PANIC: {info}");
+    // nivel Erro + serial: o lock do VGA pode estar com o codigo que paniculou
+    // (travaria), e o push do log FORMATA antes de travar, entao este caminho
+    // nunca fica pendurado no lock
+    log_erro!("PANIC: {info}");
     #[cfg(test)]
     {
-        // um assert quebrou: codigo de falha pro isa-debug-exit
+        // um assert quebrou: persiste o log e sai com codigo de falha
+        crate::log::flush();
         crate::tests::exit(crate::tests::EXIT_FAIL);
     }
     #[cfg(not(test))]
-    loop {
-        unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags)) };
+    {
+        // persiste para o comando `log` depois do reboot
+        crate::log::flush();
+        loop {
+            unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags)) };
+        }
     }
 }

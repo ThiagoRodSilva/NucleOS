@@ -23,6 +23,8 @@ pub struct ImageHeader {
     /// setor absoluto e quantidade de setores do initrd
     pub initrd_sector: u32,
     pub initrd_sectors: u32,
+    /// setor inicial da regiao de log persistente (0 = sem log no disco)
+    pub log_sector: u32,
 }
 
 pub fn header() -> Option<ImageHeader> {
@@ -36,8 +38,24 @@ pub fn header() -> Option<ImageHeader> {
     }
 }
 
+/// O master ATA é o disco de que bootamos? Compara o setor 1 (o cabeçalho, o
+/// mesmo que o boot carregou em 0x7E00) lido pelo ATA com a nossa mágica.
+/// Sem essa checagem, bootar de pendrive numa máquina com disco interno faria
+/// o kernel ler/escrever em LBAs fixos DO OUTRO disco.
+pub fn disk_is_image() -> bool {
+    let mut s = [0u8; 512];
+    if block::ATA.read_sector(1, &mut s).is_err() {
+        return false;
+    }
+    let h = unsafe { &*(s.as_ptr() as *const ImageHeader) };
+    h.magic == MAGIC
+}
+
 /// Lê `buf.len()` bytes do disco a partir do setor absoluto `sector`.
 pub fn read_disk(sector: u32, buf: &mut [u8]) -> Result<(), &'static str> {
+    if !disk_is_image() {
+        return Err("disco ATA nao eh o da imagem");
+    }
     let mut off = 0usize;
     let mut lba = sector;
     while off < buf.len() {

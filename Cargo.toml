@@ -1,3 +1,6 @@
+[workspace]
+members = ["boot-efi"]
+
 [package]
 name = "os"
 version = "0.1.0"

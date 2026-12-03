@@ -1,0 +1,8 @@
+[package]
+name = "boot-efi"
+version = "0.1.0"
+edition = "2024"
+
+# sem dependencias: so core. O kernel (build/os.img) entra embutido via
+# include_bytes! no main.rs — por isso o kernel precisa ser construido antes.
+# Sem [profile] aqui: perfis sao da raiz do workspace (panic = abort).
